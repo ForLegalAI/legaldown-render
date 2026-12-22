@@ -690,6 +690,23 @@ def test_a_reference_into_an_attachment_that_is_refused_is_an_error() -> None:
     assert "[BROKEN REF: k]" in result.output and len(found(result, "ref-broken")) == 1
 
 
+def test_which_of_many_units_is_meant_is_worked_out_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    count = 0
+    work = Resolver._exclusive
+
+    def counted(self: Resolver, *presences: Any) -> bool:
+        nonlocal count
+        count += 1
+        return work(self, *presences)
+
+    monkeypatch.setattr(Resolver, "_exclusive", counted)
+    choices = "".join(f"      v{n}: Choice {n}\n" for n in range(100))
+    source = front(*(("a", f"A{n}", "x.pdf", f"c:v{n}") for n in range(100)),
+                   extra=f"questions:\n  c:\n    type: choice\n    prompt: C\n    choices:\n{choices}")
+    result = render(source + "# One {when=c:v99}\n\n" + "{{attach: a}}\n\n" * 500, format="text")
+    assert result.output.count("A99") == 501 and count < 10_000
+
+
 def test_a_heading_with_the_id_of_its_attachment_keeps_it() -> None:
     result = made(front(("pricing", "Prices", "p.lgd")) + "# One\n\n{{ref: pricing}}\n",
                   {"p.lgd": "## Rates {#pricing}\n\n{{ref: pricing}}\n"})

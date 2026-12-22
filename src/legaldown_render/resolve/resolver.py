@@ -442,6 +442,8 @@ class Resolver:
         # unique to it in the anchors of its content, and the anchor of its title.
         self.attached: dict[str, list[_Attached]] = {}
         self._part_names: list[str] = []
+        # Which of several units of one name is meant, by where (see _meant).
+        self._chosen: dict[tuple[int, int, int, Presence], int] = {}
         self.attachment_anchors: dict[int, str | None] = {}
         # What _clashes looks through, by part of the document and designation, and the parts of each title, None until
         # it can be asked (see _gather_titles).
@@ -468,7 +470,7 @@ class Resolver:
             designations = self._designate(sections)
             if designations != [section.designation for section in sections]:
                 self.used_anchors = anchors
-                self.targets, self.designation_slots = {}, {}
+                self.targets, self.designation_slots, self._chosen = {}, {}, {}
                 sections, preambles = self._structure_all(designations)
         self._section_texts = [section.designation or "" for section in sections]
         self._stage = _FINAL
@@ -991,10 +993,19 @@ class Resolver:
         if len(known) == 1:
             return known[0]
         self._depends |= _ON_PRESENCE
-        own = next((unit for unit in known if unit.scope == self._scope), None)
-        if own is not None and not self._exclusive(own.presence, self._when):
-            return own
-        return next((unit for unit in known if not self._exclusive(unit.presence, self._when)), own or known[0])
+        # Worked out once for a part and a presence, while the units of the name are the same: a document may refer to one
+        # any number of times.
+        site = id(known), len(known), self._scope, self._when
+        position = self._chosen.get(site)
+        if position is None:
+            own = next((at for at, unit in enumerate(known) if unit.scope == self._scope), None)
+            if own is not None and not self._exclusive(known[own].presence, self._when):
+                position = own
+            else:
+                position = next((at for at, unit in enumerate(known) if not self._exclusive(unit.presence, self._when)),
+                                own or 0)
+            self._chosen[site] = position
+        return known[position]
 
     # -- structure: numbering, labels, anchors ---------------------------------
 
