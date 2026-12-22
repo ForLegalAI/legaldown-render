@@ -173,9 +173,6 @@ _MAX_TERM_DEPTH = 32
 #: one term, so that a pathological tangle of cycles cannot fill memory.
 _TERM_TEXTS_PER_TERM = 32
 
-#: ``Resolver._reader`` while the title of the document or an attachment is worked out as references into it show it.
-_TITLE = -1
-
 #: How many titles of attachments are worked out inside one another (``Resolver._titled``): with the terms and headings that
 #: may be open around them, as many as the Python stack has room for.
 _MAX_TITLE_DEPTH = 16
@@ -237,8 +234,6 @@ class _Title(NamedTuple):
 
     #: The index of its attachment, None for the document's.
     attachment: int | None
-    #: The part of the document it is read in: 0 for a link to the attachment, or _TITLE for a reference that names it.
-    reader: int
     #: What references can be resolved from meanwhile (``Resolver._stage``).
     stage: int
 
@@ -343,6 +338,7 @@ class Resolver:
         self._scope = 0
         # The part a text is read in and when that is present (see _in), and which of the two what is being worked
         # out depends on (_ON_PART, _ON_PRESENCE).
+        # Or ~part while the title of that part is (_title_reader).
         self._reader = 0
         self._when: Presence = ALWAYS
         self._depends = 0
@@ -442,6 +438,8 @@ class Resolver:
         # unique to it in the anchors of its content, and the anchor of its title.
         self.attached: dict[str, list[_Attached]] = {}
         self._part_names: list[str] = []
+        # By attachment, None for the body: the number of the part (in scopes) that is its content.
+        self._scope_of: dict[int | None, int] = {}
         # Which of several units of one name is meant, by where (see _meant).
         self._chosen: dict[tuple[int, int, int, Presence], int] = {}
         self.attachment_anchors: dict[int, str | None] = {}
@@ -559,7 +557,7 @@ class Resolver:
                 for part, first in zip(parts, starts, strict=False)]
 
     def _name_attachments(self) -> None:
-        scopes = {scope.attachment: number for number, scope in enumerate(self.scopes)}
+        scopes = self._scope_of = {scope.attachment: number for number, scope in enumerate(self.scopes)}
         for index, attachment in enumerate(self.metadata.attachments):
             known = self.attached.setdefault(attachment.id, [])
             known.append(_Attached(index, scopes.get(index, -1), self._presence(attachment.when)))
@@ -830,7 +828,8 @@ class Resolver:
         """The *attachment* declared at *index*, with its resolved *content* when that is shown."""
         preamble, sections = content or (attachment.preamble, ())
         with self._at(self.key_line("attachments", index, "title")), \
-                self._in(0, when=self._presence(self.metadata.attachments[index].when)):
+                self._in(0, reader=self._title_reader(index),
+                         when=self._presence(self.metadata.attachments[index].when)):
             return replace(attachment, title=self._resolve_inlines(attachment.title), preamble=preamble,
                            sections=sections, start=self._starts.get(index, 1))
 
@@ -1451,15 +1450,13 @@ class Resolver:
         (:meth:`_reference_text`), and what stands after it. Where each attachment is numbered on its own, a
         reference from one part of the document into another says which part it means, by the title of the attachment
         or of the document (§13.3): "2.1" is a number in each of them. What stands in an attachment before its
-        first heading and has no number of its own is referred to by the attachment's title alone. A reference in such
-        a title is written without one: the title would be in itself."""
+        first heading and has no number of its own is referred to by the attachment's title alone."""
         if len(self.scopes) > 1:
             self._depends |= _ON_PART
         if not designation and target.scope:
             return "", self._scope_title(target.scope) or self._reference_text(designation), ""
         text = self._reference_text(designation)
-        elsewhere = target.scope != self._reader and self._reader != _TITLE and (
-            self.restart or target.section_index is None)
+        elsewhere = self._says_part(target.scope) and (self.restart or target.section_index is None)
         title = self._scope_title(target.scope) if elsewhere else ""
         if not title:
             return "", text, ""
@@ -1467,10 +1464,21 @@ class Resolver:
         fill = {"scope": title, "reference": text}
         return fill_fields(before, fill), text, fill_fields(after, fill)
 
+    def _title_reader(self, attachment: int | None) -> int:
+        """Where the title of *attachment* (None: the document's) is read (:attr:`_reader`): ``~part`` for the title of that
+        part, 0 for the title of an attachment that is no part."""
+        return ~self._scope_of.get(attachment, 0)
+
+    def _says_part(self, scope: int) -> bool:
+        """Whether a reference written here into part *scope* says which part that is. A title does so for any but the
+        document, whose text it is, and the part it is the title of: it would be in itself. It reads so wherever it is
+        shown, as the heading of its part does."""
+        return scope not in ((0, ~self._reader) if self._reader < 0 else (self._reader,))
+
     def _scope_title(self, scope: int) -> str:
         """The title of a part of the document as a reference into it shows it: the attachment's or the document's, its
         blanks filled in, on one line, at most :data:`_MAX_DESIGNATION_TEXT` characters of it."""
-        return self._titled(_Title(self.scopes[scope].attachment, _TITLE, self._stage))
+        return " ".join(self._titled(_Title(self.scopes[scope].attachment, self._stage)).split())
 
     def _titled(self, title: _Title) -> str:
         """The text of *title*, worked out once.
@@ -1519,11 +1527,9 @@ class Resolver:
         self._title_nodes += 1 + len(written) // 16
         self._titles_pending[title], self._cut_at = self._opened, _UNCUT
         try:
-            with self._in(0, reader=title.reader, when=self._presence(self.metadata.attachments[at].when)
+            with self._in(0, reader=self._title_reader(at), when=self._presence(self.metadata.attachments[at].when)
                           if at is not None else ALWAYS):
                 text = self._plain_value(written, *key)
-                if title.reader == _TITLE:
-                    text = " ".join(text.split())
                 if len(text) > _MAX_DESIGNATION_TEXT:
                     text = text[:_MAX_DESIGNATION_TEXT].rstrip() + "\u2026"
                     if self._stage == _FINAL:
@@ -1566,10 +1572,10 @@ class Resolver:
         if len(self.scopes) > 1:
             for number in range(len(self.scopes)):
                 same_title.setdefault(self._scope_title(number), []).append(number)
-            self._titles_kept = {title: text for title, text in self._titles_kept.items() if title.reader == _TITLE}
+            self._titles_kept = {title: text for title, text in self._titles_kept.items() if title.attachment in self._scope_of}
         self._same_title = same_title
         for index in shown:
-            self._titled(_Title(index, 0, self._stage))
+            self._titled(_Title(index, self._stage))
 
     def _cut_text(self, text: str) -> str:
         """*text*, a heading's designation, as a reference shows it: at most
@@ -1616,11 +1622,11 @@ class Resolver:
             return []
         opening = target.section_index is None
         parts = [self._space(target.scope, opening)]
-        if target.scope != self._reader and self._reader != _TITLE and (self.restart or opening):
+        if self._says_part(target.scope) and (self.restart or opening):
             title = self._scope_title(target.scope)
             parts = [*parts, *self._same_title[title]]
             if not title:  # nothing says that the number is not one of the reference's own part (see _scoped)
-                parts.append(self._space(self._reader, opening))
+                parts.append(self._space(max(self._reader, 0), opening))
             parts = sorted(set(parts))
         pool = self._pools.get((tuple(parts), designation))
         if pool is None:
@@ -1949,7 +1955,7 @@ class Resolver:
         text = directive.params.get("label")
         if not text:
             # As the attachment's own heading reads, wherever this stands (see _resolve_attachment).
-            text = self._titled(_Title(index, 0, self._stage)) if index is not None else title
+            text = self._titled(_Title(index, self._stage)) if index is not None else title
         return Value("attach", text, href)
 
     def _choose(self, directive: Directive, question_id: str) -> Inline:

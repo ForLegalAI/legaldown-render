@@ -12,10 +12,10 @@ together, and the validator's index answers them for the body alone:
 * the **anchors and conditions** of a paragraph or an item that stands before an annex's first heading;
 * the **numbers** of an annex's sections.
 
-The first two are read from a *combined document* made of the parsed files (:func:`_combine`), in which every annex is a
-section headed by its attachment; the last from the annex alone, under the document's metadata. The combined document is
-used for nothing else: what is wrong with the files is reported by the one validation of the document itself, which
-names each finding's own file and line.
+The first is read from a *combined document* of their headings (:func:`_combine`), in which every annex is a section headed
+by its attachment; the others from the annex alone, under the document's metadata. Nothing else is taken from these
+validations: what is wrong with the files is reported by the one validation of the document itself, which names each
+finding's own file and line.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from hashlib import sha256
 import yaml
 from legaldown import (
     Attachment,
+    Block,
     Diagnostic,
     Document,
     LoadFile,
@@ -35,6 +36,7 @@ from legaldown import (
     PlacedMarker,
     Section,
     ValidationResult,
+    is_template,
     parse,
     validate,
 )
@@ -99,7 +101,8 @@ class AnnexReader:
 
     @staticmethod
     def _within_directory(path: str) -> bool:
-        return file_reference_problem(path, base=".") is None
+        # Percent-encoded too: a reader that makes a URL of the path decodes it.
+        return all(file_reference_problem(path, base=".", url=url) is None for url in (False, True))
 
     def _within(self, path: str, text: str) -> str | None:
         """The *text* of the file at *path*, normalized as the document is, so that the lines the validator names are the
@@ -229,30 +232,30 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
         drawn[index] = Annex(path, annex)
     if not drawn:
         return Annexes(refused=refused, diagnostics=diagnostics)
-    placed, body = _combine(document, drawn)
+    placed, body = _combine(document, result, drawn, reader)
     return Annexes(placed, refused, body, diagnostics)
 
 
-def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Annex], tuple[str, ...]]:
+def _combine(document: Document, result: ValidationResult, drawn: dict[int, Annex], reader: AnnexReader
+             ) -> tuple[dict[int, Annex], tuple[str, ...]]:
     """*drawn* with the identifiers, markers and numbers of each annex, and the identifiers of the document's own
-    sections among them.
+    sections among them. *result* is the validation of the document.
 
     The combined document is the document's sections, then for each annex a section headed by its attachment (the
-    attachment's id and ``when``) holding what stands before the annex's first heading, and under it the annex's
-    sections: so an annex is present when its attachment is, and its paragraphs are paragraphs of a section, which may
-    hold an anchor (§5.7). The attachments stay declared, since their ids are anchors too (§5.6).
+    attachment's ``when``) and under it the annex's sections: so an annex is present when its attachment is. The
+    attachments stay declared, since their ids are anchors too (§5.6). It holds no text, only the anchors that are in
+    the text: a document that was not parsed is written out to be validated, which takes time that grows with the
+    square of a long paragraph.
 
-    To the validator an annex simply follows the document's text, so its opening is part of the section above it; with
-    no heading anywhere above, it is the document's preamble, which holds no anchor (§4.4). It is put there here
-    too, so that a reference the validator finds broken is broken in the output; the section of the attachment then
-    begins after it."""
+    To the validator an annex simply follows the document's text, so its opening is part of the section above it, whose
+    paragraphs may hold an anchor (§5.7); with no heading anywhere above, it is the document's preamble, which holds none
+    (§4.4). It is read so here too, so that a reference the validator finds broken is broken in the output."""
+    attachments = document.metadata.attachments
+    template = result.index.is_template or any(is_template(annex.document) for annex in drawn.values())
     # Its section is at level 1 whatever level the document begins at, and its shallowest heading at level 2, so that none
     # of its own is deeper than it was written: past level 5 the validator would lose what it is inside.
-    preamble = list(document.preamble)
-    sections = list(document.sections)
-    #: By annex: the index of the section its opening is in, or None and the block of the preamble it starts at.
-    openings: dict[int, tuple[int | None, int]] = {}
-    firsts: dict[int, int] = {}
+    sections = [replace(section, blocks=[]) for section in document.sections]
+    anchors = {marker.identifier for marker in result.index.placed_markers}
     # The section of an attachment needs an id: without any, the validator would make one of the title, and take it from a
     # heading, as that of the attachment would be taken from a heading with the same (an Error). This one is of the text
     # of every heading, so that none of them has it.
@@ -260,43 +263,44 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
                 for section in one.sections)
     unused = "a" + sha256("\0".join(headings).encode("utf-8", "surrogatepass")).hexdigest()
     headed = bool(document.sections)
+    #: By file, and by whether a heading stands anywhere above it.
+    read: dict[tuple[str, bool], tuple[PlacedMarker, ...]] = {}
+    numbers: dict[str, tuple[str, ...]] = {}
+    firsts: dict[int, int] = {}
+    out: dict[int, Annex] = {}
     for index, annex in sorted(drawn.items()):
-        attachment = document.metadata.attachments[index]
-        if headed:
-            openings[index] = len(sections), 0
-        else:
-            openings[index] = None, len(preamble)
-            preamble += annex.document.preamble
-        sections.append(Section(level=1, title=attachment.title, identifier=f"{unused}-{index}",
-                                condition=attachment.when, blocks=annex.document.preamble if headed else []))
+        if annex.path not in numbers:
+            own = replace(annex.document, metadata=_numbering(document, annex.document), path=None)
+            numbers[annex.path] = tuple(section.number for section in validate(own).index.sections)
+        if (annex.path, headed) not in read:
+            read[annex.path, headed] = _markers(annex, reader, headed=headed, template=template)
+        out[index] = replace(annex, numbers=numbers[annex.path], markers=read[annex.path, headed])
+        anchors |= {marker.identifier for marker in out[index].markers}
+        sections.append(Section(level=1, title=attachments[index].title, identifier=f"{unused}-{index}",
+                                condition=attachments[index].when))
         headed = headed or bool(annex.document.sections)
         firsts[index] = len(sections)
         shift = 2 - min((section.level for section in annex.document.sections), default=2)
-        sections += [replace(section, level=section.level + shift) for section in annex.document.sections]
-    index_of = validate(replace(document, preamble=preamble, sections=sections, path=None)).index
-    identifiers = [section.identifier for section in index_of.sections]
-    markers: dict[int | None, list[PlacedMarker]] = {}
-    for marker in index_of.placed_markers:
-        markers.setdefault(marker.section, []).append(marker)
+        sections += [replace(section, level=section.level + shift, blocks=[]) for section in annex.document.sections]
+    sections.append(Section(level=1, title="Anchors", identifier=f"{unused}-anchors",
+                            blocks=[Block(kind="paragraph", text=f"x {{#{anchor}}}") for anchor in sorted(anchors - {""})]))
+    index_of = validate(replace(document, preamble=[], sections=sections, path=None)).index
+    identifiers = tuple(section.identifier for section in index_of.sections)
+    for index, first in firsts.items():
+        out[index] = replace(out[index], identifiers=identifiers[first:first + len(out[index].document.sections)])
+    return out, identifiers[:len(document.sections)]
 
-    numbers: dict[str, tuple[str, ...]] = {}
-    out: dict[int, Annex] = {}
-    for index, annex in drawn.items():
-        if annex.path not in numbers:
-            own = validate(replace(annex.document, metadata=_numbering(document, annex.document), path=None)).index
-            numbers[annex.path] = tuple(section.number for section in own.sections)
-        opening, block = openings[index]
-        first, count = firsts[index], len(annex.document.sections)
-        end = block + len(annex.document.preamble)
-        out[index] = replace(
-            annex,
-            identifiers=tuple(identifiers[first:first + count]),
-            numbers=numbers[annex.path],
-            markers=(*(replace(marker, section=None, block=marker.block - block)
-                       for marker in markers.get(opening, ()) if block <= marker.block < end),
-                     *(replace(marker, section=at) for at in range(count) for marker in markers.get(first + at, ()))),
-        )
-    return out, tuple(identifiers[:len(document.sections)])
+
+def _markers(annex: Annex, reader: AnnexReader, *, headed: bool, template: bool) -> tuple[PlacedMarker, ...]:
+    """The markers of *annex*, in a *template* or not; *headed*, its opening is text of a section."""
+    file = annex.document
+    under = headed and bool(file.preamble)
+    if under:
+        file = parse(f"# Heading\n\n{reader.texts[annex.path]}")
+    markers = validate(replace(file, path=None), fragment=True, fragment_kind="attachment", template=template
+                       ).index.placed_markers
+    return tuple(replace(marker, section=marker.section - 1 if marker.section else None) for marker in markers
+                 ) if under else tuple(markers)
 
 
 def _numbering(document: Document, annex: Document) -> Metadata:

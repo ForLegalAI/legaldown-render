@@ -35,8 +35,10 @@ answered:
    their text past a limit (a file counts once for each declaration, and the validator is not given it
    either) shows `[NOT PROCESSED: attachment path]` with an Error, so that `strict` refuses it, also under
    `attachments.render: omit`, which is about files that are not LegalDown.
-4. **Identifiers and markers come from a combined document**, built from the parsed files with the
-   validator's public API and used for nothing else (`annexes.py`). Findings come from the one
+4. **Identifiers come from a combined document** of the headings of all the files, and each file's markers and
+   numbers from that file validated alone, with the validator's public API and for nothing else (`annexes.py`).
+   The combined document holds no text: one that was not parsed is written out to be validated, in time that
+   grows with the square of a long paragraph. Findings come from the one
    validation of the document, which names each one's file and line. The rules for identifiers
    are not written a second time. A test compares the result with what the validator reports about the
    same files.
@@ -62,7 +64,7 @@ answered:
   may name. The renderer asks for nothing the document does not declare.
 - The render tree gains `AttachmentPart.preamble` and `.sections`, and `CrossRef.before` and `.after`. A
   writer that ignores them shows the attachment's title without its content.
-- The validator reads the files twice over (once more for the combined document). Were it to list the
+- The validator reads each file more than once. Were it to list the
   sections and markers of attachments in its index, `annexes.py` would shrink to the reader.
 - The validator still reports `ldv-check-skipped` for attachments, whose message names the check for a
   missing file; the renderer makes that one (`attachment-file-missing`).

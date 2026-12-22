@@ -20,7 +20,7 @@ from docx_support import (
     tool_missing,
     validation_errors,
 )
-from legaldown import file_loader, parse, validate
+from legaldown import file_loader, parse, serializer, validate
 from test_docx_acceptance import STYLES, Shown, check
 from test_docx_plan import VARIANTS, assert_planned_as_resolved
 
@@ -246,10 +246,34 @@ def test_a_title_that_refers_into_its_own_part_ends(overrides: dict) -> None:
                    ("c", "C with {{term: t}}", "c.lgd"), title="Main of {{ref: p}}")
     files = {"a.lgd": "## P {#p}\n\n{{ref: one}} {{ref: r}}\n", "b.lgd": "opening {#start}\n\n## R {#r}\n\n{{ref: p}}\n",
              "c.lgd": '## Q {#q}\n\nThe "T {{ref: q}}" {{def: t}}.\n'}
-    output = made(source + "# One {#one}\n\n{{ref: p}} {{ref: r}} {{ref: q}} {{term: t}}\n", files, overrides=overrides).output
+    result = made(source + "# One {#one}\n\n{{ref: p}} {{ref: r}} {{ref: q}} {{term: t}}\n", files, overrides=overrides)
+    output, rules = result.output, {d.rule for d in result.diagnostics}
     if not overrides:
-        assert "A to 1, 1 B to 1, 1 and b, 1 C with T 1, 1 T C with T 1, 1" in output
-        assert "Main of 1, 1 B to 1, 1 and b, 1" in output  # from the first attachment
+        # The first two titles are a circle, which is reported.
+        assert "A to B to a, 1, 1 and b, 1, 1" in output and "render-title-cycle" in rules
+        assert "C with T 1, 1 T C with T 1, 1" in output and "\nC with T 1\n" in output
+
+
+def test_a_reference_shows_the_title_as_the_heading_reads() -> None:
+    source = front(("a", "Prices under {{ref: b1}}, {{ref: one}} and {{ref: a2}}", "a.lgd"), ("b", "Annex B", "b.lgd"))
+    files = {"a.lgd": "## A1\n\n## A2 {#a2}\n", "b.lgd": "## B {#b1}\n\n{{ref: a2}} {{attach: a}}\n"}
+    title = "Prices under Annex B, 1, 1 and 2"
+    for output_format in ("text", "html"):
+        output = made(source + "# One {#one}\n\nSee {{ref: a2}} in {{attach: a}}.\n", files, output_format).output
+        plain = re.sub(r"<[^>]+>", "", output)
+        assert f"See {title}, 2 in {title}." in plain and f"{title}, 2 {title}" in plain
+        assert plain.count(title) >= 5 - (output_format == "text")
+
+
+@pytest.mark.parametrize("text", ["## P\n\n" + "line\n" * 4_000, "line\n" * 4_000 + "\n## P\n",
+                                  "## P\n\n- item\n" + "  more\n" * 4_000, "## P\n\n" + "line\\\n" * 4_000 + "x\n"])
+def test_an_attachment_is_never_written_out_to_be_validated(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """The validator writes out a document that was not parsed, in time that grows with the square of a paragraph."""
+    written = []
+    work = serializer.serialize
+    monkeypatch.setattr(serializer, "serialize", lambda document: (written.append(len(work(document))), work(document))[1])
+    made(front(("a", "A", "a.lgd")) + "# One\n\n" + "line\n" * 4_000, {"a.lgd": text})
+    assert all(length < 1_000 for length in written)
 
 
 def test_a_term_reads_from_where_it_is_used() -> None:
@@ -456,7 +480,8 @@ def test_a_file_that_is_included_too_is_no_more_an_attachment_file(text: str) ->
 
 
 @pytest.mark.parametrize("path", [".. /secret.lgd", ".. /.. /secret.lgd", ".../secret.lgd", "a/.. /.. /secret.lgd",
-                                  "a\\u0001b.lgd", "..\\\\secret.lgd", "C:/secret.lgd", "/secret.lgd", "../secret.lgd"])
+                                  "a\\u0001b.lgd", "..\\\\secret.lgd", "C:/secret.lgd", "/secret.lgd", "../secret.lgd",
+                                  "%2e%2e/secret.lgd", "..%2fsecret.lgd"])
 @pytest.mark.parametrize("answers", [None, {}])
 def test_a_reader_is_not_asked_for_a_path_that_may_leave_the_directory(path: str, answers: dict[str, str] | None) -> None:
     """Windows reads ``.. `` as ``..``."""
@@ -762,8 +787,9 @@ def test_an_attachment_is_not_checked_against_the_whole_frontmatter(monkeypatch:
     """What each file's own validation is given is what its numbers depend on."""
     given = []
     real = validate
-    monkeypatch.setattr("legaldown_render.annexes.validate", lambda document: (
-        given.append((len(document.metadata.attachments), sorted(document.metadata.questions))), real(document))[1])
+    monkeypatch.setattr("legaldown_render.annexes.validate", lambda document, **mode: (
+        mode or given.append((len(document.metadata.attachments), sorted(document.metadata.questions))),
+        real(document, **mode))[1])
     files = {f"{n}.lgd": "## P\n" for n in range(4)} | {"4.lgd": "## P {#p when=opt}\n\n## Q {#p when=!opt}\n\n## R\n"}
     source = front(*((f"a{n}", "A", f"{n}.lgd") for n in range(5)), extra=QUESTION) + "# One\n"
     output = made(source, files).output

@@ -89,17 +89,6 @@ class RenderOptions:
     #: and it names the file of the diagnostics when ``filename`` is empty. A
     #: document outside the root is an :class:`OptionsError`.
     document_path: str | Path | None = None
-    #: Reads the document's LegalDown attachment files (§12.4), whose content is then
-    #: rendered after the body (§13.8): called with the path of one, relative to the
-    #: document and normalized, it returns the text, or None when there is no such
-    #: file (``legaldown.file_loader(directory)`` is such a function for files on
-    #: disk). It is asked only for the files the document declares in
-    #: ``attachments`` that are LegalDown files within the document's own
-    #: directory (never ``../x.lgd``), each once; what it raises is not caught.
-    #: None (the default) reads nothing: an attachment is then a placeholder with
-    #: its title. Any other attachment (a PDF, say) always is, and an
-    #: ``{{include:}}`` is not processed either way.
-    resolve: LoadFile | None = None
     #: The document and the style are somebody else's, as for a service that
     #: renders what its users upload. The renderer then requires a
     #: ``document_root`` (§2.3: an implementation that processes documents it
@@ -118,6 +107,17 @@ class RenderOptions:
     #: :attr:`RenderResult.tree` are unprefixed. Ignored, and not checked, by
     #: the other formats (DOCX bookmarks have a prefix of their own).
     html_id_prefix: str = ""
+    #: Reads the document's LegalDown attachment files (§12.4), whose content is then
+    #: rendered after the body (§13.8): called with the path of one, relative to the
+    #: document and normalized, it returns the text, or None when there is no such
+    #: file (``legaldown.file_loader(directory)`` is such a function for files on
+    #: disk). It is asked only for the files the document declares in
+    #: ``attachments`` that are LegalDown files within the document's own
+    #: directory (never ``../x.lgd``), each once; what it raises is not caught.
+    #: None (the default) reads nothing: an attachment is then a placeholder with
+    #: its title. Any other attachment (a PDF, say) always is, and an
+    #: ``{{include:}}`` is not processed either way.
+    resolve: LoadFile | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -90,7 +90,8 @@ def test_the_option_comes_after_the_existing_ones() -> None:
     # RenderOptions is not keyword-only: a new field goes last, so that a positional call keeps its meaning.
     options = RenderOptions("html", None, {}, None, False, False, None, True, "contract")
     assert options.filename == "contract" and options.html_id_prefix == ""
-    assert [field.name for field in dataclasses.fields(RenderOptions)][-1] == "html_id_prefix"
+    assert [field.name for field in dataclasses.fields(RenderOptions)][-3:] == [
+        "untrusted", "html_id_prefix", "resolve"]
 
 
 def test_the_tree_keeps_its_anchors() -> None:
