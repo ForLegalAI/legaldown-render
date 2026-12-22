@@ -1505,13 +1505,13 @@ def assert_planned_as_resolved(result, plan, diagnostics) -> None:  # noqa: ANN0
     # A unit carries an indent of its own where its level's serves another (a unit that is no heading on the heading
     # list), where it has no level to take it from (a later alternative), and where it is nested in a unit that does
     # (one step in from it, whatever list it is on).
-    headings = next((a.id for a in plan.abstract_nums if a.kind == "headings"), None)
+    headings = {a.id for a in plan.abstract_nums if a.kind == "headings"}
     nums = {n.id: n.abstract_id for n in plan.nums}
     by_bookmark = {name: u.unit for u in plan.units.values() for name in u.bookmarks}
     indented: set[str] = set()  # the units that stand where an indent of their own is the one their text starts at
     for unit in units(tree):
         mine = plan.units[unit.unit]
-        on_headings = mine.num_id is not None and nums.get(mine.num_id) == headings and not isinstance(unit, Section)
+        on_headings = mine.num_id is not None and nums.get(mine.num_id) in headings and not isinstance(unit, Section)
         if mine.alt is not None:  # a later alternative stands where the unit it repeats does
             on_headings = by_bookmark[mine.alt.segments[0].bookmark] in indented
         if not isinstance(unit, Section) and (on_headings or unit.parent_unit in indented):

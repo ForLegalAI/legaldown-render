@@ -323,6 +323,10 @@ A level of a list shows only counters of its own list, which settles where the r
   centimetre per level up to 60% of the page's text width, as for every nested list, `plan_docx(text_width=)`). Inside such an abstractNum the lists restart by structure; the list that
   begins one restarts at a fixed value (`restart-depth`, reported as information). Only a nesting past 36 levels
   uses the last level again (`clamped`, `render-docx-list-depth`).
+- **Attachments** ([ADR 0009](decisions/0009-attachments-through-a-reader.md)). The headings in an attachment's content
+  are on a heading abstractNum of the attachment's own, whose first level starts at the attachment's first number
+  (`AttachmentPart.start`), or on the body's where they go on from it. They have the styles `AttachmentHeading1` to `5`,
+  which are linked to no numbering, so every one is `explicit`.
 - **Alternatives that share a number** (§15.8). A unit that shares its number with the one before it and that Word
   would number differently (the live number would continue) is a `numId 0` paragraph with its own indent that starts
   with a `REF \n \h` field of the unit that holds the number now, then the label's text beyond what the field returns

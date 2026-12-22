@@ -41,12 +41,17 @@ answered:
    same files.
 5. **Each file is a part with numbers of its own** in the one resolver. `attachments.numbering` says
    whether an attachment restarts (the default) or continues; attachments of which only one can be
-   present go on from the same number. In restart mode a reference into another part is written by
-   `references.scoped` (`{scope}, {reference}`): "Schedule 1: Pricing, 2.1".
+   present go on from the same number, and may share identifiers (§15.4): a reference means the one in its
+   own attachment. In restart mode a reference into another part is written by
+   `references.scoped` (`{scope}, {reference}`): "Schedule 1: Pricing, 2.1". So is a
+   reference inside a defined term, by where the term is used, not where it is defined.
 6. **In Word, an attachment's headings have styles of their own**, `Attachment Heading 1` to `5`, listed
-   in the contents by their outline level under the attachment's title. They are numbered by the
-   headings' list in a num of their own, so what is numbered from a section's number (list items,
-   paragraphs) works as in the body.
+   in the contents by their outline level under the attachment's title. Under `restart` each
+   attachment has a list of headings of its own, so no count of the body's reaches it; under `continue`
+   they are on the body's list and follow an article added there. (Where that list has counted past the
+   number, as after an attachment that excludes this one, the attachment has its own, which starts at a
+   fixed number.) What is numbered from a section's number, list items and paragraphs, rides the
+   attachment's list as it does the body's.
 
 ## Consequences
 

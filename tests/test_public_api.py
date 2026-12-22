@@ -25,7 +25,7 @@ FIELDS = {
     "ContentsEntry": ('level', 'label', 'title', 'anchor', 'condition_label', 'unit'),
     "SideInfo": ('label', 'parties'),
     "PartyInfo": ('name', 'details'),
-    "AttachmentPart": ('id', 'title', 'file', 'anchor', 'condition_label', 'preamble', 'sections'),
+    "AttachmentPart": ('id', 'title', 'file', 'anchor', 'condition_label', 'preamble', 'sections', 'start'),
     "SignatureParty": ('side', 'name', 'signatories'),
     "Section": ('level', 'title', 'identifier', 'condition', 'blocks', 'label', 'designation', 'anchor', 'condition_label', 'unit', 'number', 'parent_unit', 'shares_number_with', 'line'),
     "Paragraph": ('inlines', 'anchor_id', 'condition', 'top_level', 'label', 'anchor', 'condition_label', 'unit', 'number', 'parent_unit', 'shares_number_with', 'line'),

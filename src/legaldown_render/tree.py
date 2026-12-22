@@ -508,6 +508,9 @@ class AttachmentPart:
     #: levels start at 1 again. ``file`` is empty for an attachment whose content is here.
     preamble: tuple[Block, ...] = ()
     sections: tuple[Section, ...] = ()
+    #: The number the first of the sections has, or its top level where the first is a deeper one: 1, or the next
+    #: after the parts before it (``attachments.numbering: continue``).
+    start: int = 1
 
 
 @dataclass(frozen=True, slots=True)

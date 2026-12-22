@@ -169,6 +169,9 @@ _MAX_TERM_DEPTH = 32
 #: one term, so that a pathological tangle of cycles cannot fill memory.
 _TERM_TEXTS_PER_TERM = 32
 
+#: ``Resolver._reader`` while the title of the document or an attachment is worked out as references into it show it.
+_TITLE = -1
+
 #: The most inline levels (emphasis, links, a term's text, a heading read for a
 #: reference) resolved inside one another where one unit is read inside another,
 #: which is where the Python stack can run out: the builder allows 100 levels in
@@ -215,6 +218,8 @@ class _TermText(NamedTuple):
     text: str
     seen: frozenset[str]
     cut: frozenset[str]
+    #: The part of the document it reads so in (``Resolver._reader``); None: in any.
+    reader: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,8 +279,12 @@ class Resolver:
         # section (by its index among all of them) is in: see _structure_all.
         self.scopes: list[_Scope] = []
         self._scope = 0
+        # The part a text is read in (see _in), and whether what is being worked out depends on it.
+        self._reader = 0
+        self._sited = False
         self._section_scopes: list[int] = []
-        self._scope_titles: dict[int, str] = {}
+        self._starts: dict[int, int] = {}  # the first number of each attachment's sections (AttachmentPart.start)
+        self._scope_titles: dict[tuple[int, int], str] = {}
         self.restart = style.attachments.numbering == "restart"
         # The directory of the document relative to the document root (§2.3),
         # or None when there is no root: the containment rule is then not checked.
@@ -298,7 +307,8 @@ class Resolver:
         self.term_lines: dict[str, int | None] = {}
         # And -> the part of the document it is in.
         self.term_scopes: dict[str, int] = {}
-        self.targets: dict[str, _Target] = {}
+        # Every unit an identifier is on, the first in each part of the document.
+        self.targets: dict[str, list[_Target]] = {}
         self.used_anchors: set[str] = set()
         # For render-ref-ambiguous: every designation a numbered unit — a
         # section, a paragraph, a list item — reads as, with each unit's slot.
@@ -442,14 +452,16 @@ class Resolver:
         return parts
 
     @contextmanager
-    def _in(self, scope: int) -> Iterator[None]:
-        """Work in part *scope* of the document (:attr:`scopes`): what a reference is written from (§13.3) and what a
-        path is relative to."""
-        outer, self._scope = self._scope, scope
+    def _in(self, scope: int, *, reader: int | None = None) -> Iterator[None]:
+        """Work on what is written in part *scope* of the document (:attr:`scopes`): what an identifier names there
+        (:meth:`_target`) and what a path is relative to. It is read there too, which decides how a reference is
+        written (§13.3), unless *reader* is another part: the text of a term is shown wherever the term is used."""
+        outer = self._scope, self._reader
+        self._scope, self._reader = scope, scope if reader is None else reader
         try:
             yield
         finally:
-            self._scope = outer
+            self._scope, self._reader = outer
 
     def _structure_all(self, designations: list[str] | None
                        ) -> tuple[tuple[Section, ...], list[tuple[Block, ...]]]:
@@ -644,7 +656,7 @@ class Resolver:
         preamble, sections = content or (attachment.preamble, ())
         with self._at(self.key_line("attachments", index, "title")):
             return replace(attachment, title=self._resolve_inlines(attachment.title), preamble=preamble,
-                           sections=sections)
+                           sections=sections, start=self._starts.get(index, 1))
 
     def _contents(
         self, sections: tuple[Section, ...], attachments: tuple[AttachmentPart, ...],
@@ -731,14 +743,33 @@ class Resolver:
         (§15.4), and the first keeps the anchor. A name from the document
         never holds a colon (an Error the validator reports): that form is
         kept for the renderer's own *generated* anchors, so none can clash."""
-        if not name or name in self.used_anchors or (":" in name and not generated):
+        if not name or (":" in name and not generated):
             return None
+        if name in self.used_anchors:
+            # Attachments that never appear together may hold the same identifiers: each has anchors of its own.
+            at = self.scopes[self._scope].attachment if self.scopes else None
+            if at is None or generated or any(t.scope == self._scope for t in self.targets.get(name, ())):
+                return None
+            return self._anchor(f"ld:{self.metadata.attachments[at].id}:{name}", generated=True)
         self.used_anchors.add(name)
         return name
 
     def _register(self, identifier: str, target: _Target) -> None:
-        if identifier and identifier not in self.targets:
-            self.targets[identifier] = replace(target, scope=self._scope) if self._scope else target
+        if identifier:
+            known = self.targets.setdefault(identifier, [])
+            if all(other.scope != self._scope for other in known):
+                known.append(replace(target, scope=self._scope) if self._scope else target)
+
+    def _target(self, identifier: str) -> _Target | None:
+        """What *identifier* names where it is written: the unit in the same part of the document, else the first in a
+        part that can appear together with it, else the first (attachments of which only one is ever present may
+        share identifiers, §15.4)."""
+        known = self.targets.get(identifier)
+        if not known:
+            return None
+        here = self.scopes[self._scope].presence
+        return next((t for t in known if t.scope == self._scope),
+                    next((t for t in known if not self._exclusive(self.scopes[t.scope].presence, here)), known[0]))
 
     # -- structure: numbering, labels, anchors ---------------------------------
 
@@ -770,6 +801,8 @@ class Resolver:
             before = 0
             if not self.restart:
                 before = max((end for presence, end in ends if not self._exclusive(presence, scope.presence)), default=0)
+            if scope.attachment is not None:
+                self._starts[scope.attachment] = before + 1
             last = max((int(n.split(".")[0]) for n in scope.numbers), default=0)
             ends.append((scope.presence, before + last))
             with self._in(number):
@@ -1138,7 +1171,7 @@ class Resolver:
         return _HANDLERS[name](self, directive, directive.positional or "")
 
     def _ref(self, directive: Directive, target_id: str) -> Inline:
-        target = self.targets.get(target_id)
+        target = self._target(target_id)
         if target is None:
             return FailureMarker(f"[BROKEN REF: {target_id}]")
         if self._stage == _DESIGNATING:
@@ -1175,11 +1208,14 @@ class Resolver:
         (:meth:`_reference_text`), and what stands after it. Where each attachment is numbered on its own, a
         reference from one part of the document into another says which part it means, by the title of the attachment
         or of the document (§13.3): "2.1" is a number in each of them. What stands in an attachment before its
-        first heading and has no number of its own is referred to by the attachment's title alone."""
+        first heading and has no number of its own is referred to by the attachment's title alone. A reference in such
+        a title is written without one: the title would be in itself."""
+        self._sited = self._sited or len(self.scopes) > 1
         if not designation and target.scope:
             return "", self._scope_title(target.scope) or self._reference_text(designation), ""
         text = self._reference_text(designation)
-        elsewhere = target.scope != self._scope and (self.restart or target.section_index is None)
+        elsewhere = target.scope != self._reader and self._reader != _TITLE and (
+            self.restart or target.section_index is None)
         title = self._scope_title(target.scope) if elsewhere else ""
         if not title:
             return "", text, ""
@@ -1190,18 +1226,22 @@ class Resolver:
     def _scope_title(self, scope: int) -> str:
         """The title of a part of the document as a reference into it shows it: the attachment's or the document's, its
         blanks filled in, on one line, at most :data:`_MAX_DESIGNATION_TEXT` characters of it."""
-        known = self._scope_titles.get(scope)
+        key = scope, self._stage
+        known = self._scope_titles.get(key)
         if known is None:
             at = self.scopes[scope].attachment
-            if at is None:
-                text = self._plain_value(self.metadata.title, "title")
-            else:
-                attachment = self.metadata.attachments[at]
-                text = self._plain_value(attachment.title or attachment.id, "attachments", at, "title")
+            # What the title reads as inside itself, through a reference in it to what only the title names.
+            self._scope_titles[key] = "" if at is None else self.metadata.attachments[at].id
+            with self._in(0, reader=_TITLE):
+                if at is None:
+                    text = self._plain_value(self.metadata.title, "title")
+                else:
+                    attachment = self.metadata.attachments[at]
+                    text = self._plain_value(attachment.title or attachment.id, "attachments", at, "title")
             known = " ".join(text.split())
             if len(known) > _MAX_DESIGNATION_TEXT:
                 known = known[:_MAX_DESIGNATION_TEXT].rstrip() + "\u2026"
-            self._scope_titles[scope] = known
+            self._scope_titles[key] = known
         return known
 
     def _cut_text(self, text: str) -> str:
@@ -1247,7 +1287,7 @@ class Resolver:
         assert slot is not None
         opening = target.section_index is None
         parts = [self._space(target.scope, opening)]
-        if target.scope != self._scope and (self.restart or opening):
+        if target.scope != self._reader and self._reader != _TITLE and (self.restart or opening):
             title = self._scope_title(target.scope)
             parts += [n for n in range(len(self.scopes)) if n != target.scope and self._scope_title(n) == title]
         slots = [found for part in parts for found in self.designation_slots.get((part, designation), [])]
@@ -1326,7 +1366,8 @@ class Resolver:
         def work() -> str:
             # Worked out where the term is defined, whichever reference asks
             # first, so what it reports is at the definition.
-            with self._here(self.term_lines.get(definition_id)), self._in(self.term_scopes.get(definition_id, 0)):
+            with self._here(self.term_lines.get(definition_id)), \
+                    self._in(self.term_scopes.get(definition_id, 0), reader=self._reader):
                 if stage != _FINAL:
                     text = self._title_text(source.children)
                 else:
@@ -1366,14 +1407,16 @@ class Resolver:
         short at that were open *before* this one (``cut``: a cycle back
         through an enclosing term). It is reused only where exactly those of
         the terms it named are open, so it reads as it would if worked out
-        afresh there. A cut at this term itself, or at one opened inside it, is
+        afresh there. A text with a reference in it is reused only in the part
+        of the document it was worked out for (``reader``), since how that is
+        written depends on it (:meth:`_scoped`). A cut at this term itself, or at one opened inside it, is
         its own business and does not count. Without a cycle every term is
         worked out once.
 
         A cycle can still ask for a great many different texts (k terms that
         each name all k have more ways round than any cache holds), so the work
         is limited. A text worked out when the cache already holds one for
-        this term (for other open terms) is a repeat, and the inline nodes
+        this term (for other open terms, or another part of the document) is a repeat, and the inline nodes
         resolved inside a repeat, nested ones included, are counted; first
         texts are free. Past :data:`_MAX_TERM_WORK` such nodes, with
         :data:`_MAX_TERM_DEPTH` terms open at once, or inside an open term (or
@@ -1387,7 +1430,8 @@ class Resolver:
         key = definition_id if key is None else key
         around = set(self._terms_open)
         for kept in cache.get(key, ()):
-            if kept.seen & around == kept.cut:
+            if kept.seen & around == kept.cut and kept.reader in (None, self._reader):
+                self._sited = self._sited or kept.reader is not None
                 self._seen |= kept.seen
                 self._cut |= kept.cut
                 return kept.text
@@ -1413,13 +1457,15 @@ class Resolver:
             self._nest_base = self._nest
         self._terms_open.append(definition_id)
         outer = self._seen, self._cut
+        outer_sited, self._sited = self._sited, False
         self._seen, self._cut = set(), set()
         try:
             text = work()
             seen, cut = frozenset(self._seen), frozenset(self._cut & around)
             if len(cache.setdefault(key, [])) < _TERM_TEXTS_PER_TERM:
-                cache[key].append(_TermText(text, seen, cut))
+                cache[key].append(_TermText(text, seen, cut, self._reader if self._sited else None))
         finally:
+            self._sited = self._sited or outer_sited
             self._repeating -= repeat
             self._terms_open.pop()
             self._nest_base = outer_base

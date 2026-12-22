@@ -301,7 +301,7 @@ def test_designations_equal_headings_as_rendered_and_anchors_do_not_move(
         for section in result.tree.sections:
             assert " ".join(plain_text(section.title).split()) == section.designation, source
         resolver = seen[-1]
-        for target in resolver.targets.values():
+        for [target] in resolver.targets.values():  # one part, the body
             base = result.tree.sections[target.section_index].designation
             assert _compose(target.parts, base) == target.designation, source
         plain = render(source.replace("{{ref:", "{{party:"), format="text", style=style, overrides=NONE)

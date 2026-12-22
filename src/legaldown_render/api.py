@@ -302,8 +302,8 @@ def _assemble(source: str, answers: Mapping[str, Any], filename: str,
     # The source was normalized, and assembly keeps its line breaks.
     if reader is None:
         return result.output, diagnostics, None
-    files = {annex_path(path): text for path, text in result.files.items()}
-    return result.output, diagnostics, lambda path: files[path] if path in files else reader(path)
+    # Only these: the text the template's own files hold is not assembled.
+    return result.output, diagnostics, {annex_path(path): text for path, text in result.files.items()}.get
 
 
 def _named(diagnostics: Iterable[Diagnostic], filename: str) -> list[Diagnostic]:

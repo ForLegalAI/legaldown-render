@@ -290,7 +290,11 @@ class WordNumbering:
         overrides = self._overrides(num_id)
         if ilvl in overrides and (num_id, ilvl) not in self._used:
             return overrides[ilvl]
-        return self._count[num.abstract_id][ilvl] + 1
+        return self._next(num.abstract_id, ilvl, self._count)
+
+    def _next(self, abstract_id: int, ilvl: int, counts: dict[int, list[int]]) -> int:
+        """The number after the level's in *counts*: where nothing has counted it, the one the level starts at."""
+        return counts[abstract_id][ilvl] + 1 if counts[abstract_id][ilvl] else self._levels[abstract_id][ilvl].start
 
     def current(self, num_id: int, ilvl: int) -> tuple[int, object | None]:
         """The counter of the level now, and the unit that last counted it (None if unused)."""
@@ -309,9 +313,10 @@ class WordNumbering:
         overrides = self._overrides(num_id)
         if ilvl in overrides and (num_id, ilvl) not in self._used:
             self._used.add((num_id, ilvl))
-            count[ilvl] = lo[ilvl] = overrides[ilvl] - 1
-        count[ilvl] += 1
-        lo[ilvl] += 1
+            count[ilvl] = lo[ilvl] = overrides[ilvl]
+        else:
+            count[ilvl] = self._next(num.abstract_id, ilvl, self._count)
+            lo[ilvl] = self._next(num.abstract_id, ilvl, self._lo)
         holder[ilvl] = owner
         for deeper in range(ilvl + 1, 9):
             count[deeper], holder[deeper] = 0, None

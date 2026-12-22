@@ -222,6 +222,48 @@ def test_a_title_with_field_names_in_it_is_text() -> None:
     assert "The {reference} {scope}, 1" in lines(source, {"a.lgd": "## P {#p}\n"})
 
 
+@pytest.mark.parametrize("overrides", [{}, NONE, CONTINUE])
+def test_a_title_that_refers_into_its_own_part_ends(overrides: dict) -> None:
+    """A reference across parts shows a title, and a title may hold a reference: into the attachment it names, into one
+    whose title refers back, into the document, or through a term."""
+    source = front(("a", "A to {{ref: r}}", "a.lgd"), ("b", "B to {{ref: p}}, {{ref: one}} and {{ref: start}}", "b.lgd"),
+                   ("c", "C with {{term: t}}", "c.lgd"), title="Main of {{ref: p}}")
+    files = {"a.lgd": "## P {#p}\n\n{{ref: one}} {{ref: r}}\n", "b.lgd": "opening {#start}\n\n## R {#r}\n\n{{ref: p}}\n",
+             "c.lgd": '## Q {#q}\n\nThe "T {{ref: q}}" {{def: t}}.\n'}
+    output = made(source + "# One {#one}\n\n{{ref: p}} {{ref: r}} {{ref: q}} {{term: t}}\n", files, overrides=overrides).output
+    if not overrides:
+        assert "A to 1, 1 B to 1, 1 and b, 1 C with T 1, 1 T C with T 1, 1" in output
+        assert "Main of 1, 1 B to 1, 1 and b, 1" in output  # from the first attachment
+
+
+def test_a_term_reads_from_where_it_is_used() -> None:
+    files = {"a.lgd": '## Rates {#rates}\n\nThe "Fee under {{ref: rates}}" {{def: fee}}. So the {{term: fee}}.\n',
+             "b.lgd": '## Q\n\nA {{term: fee}} and "Double {{term: fee}}" {{def: double}}.\n'}
+    output = lines(TWO + "# One\n\nBody {{term: fee}}, {{term: double}}, {{term: fee}}.\n", files)
+    away = "Fee under Annex A, 1"
+    assert f"Body {away}, Double {away}, {away}." in output
+    assert "The Fee under 1. So the Fee under 1." in output and f"A {away} and Double {away}." in output
+
+
+def test_attachments_that_exclude_each_other_may_share_identifiers() -> None:
+    source = front(("a", "Annex A", "a.lgd", "opt"), ("b", "Annex B", "b.lgd", "!opt"), ("c", "Annex C", "c.lgd", "!opt"),
+                   extra=QUESTION) + "# One\n\n{{ref: rates}} {when=opt}\n"
+    files = {"a.lgd": "## X\n\n## Rates {#rates}\n\n{{ref: rates}} {{ref: i}}\n\n- i {#i}\n",
+             "b.lgd": "## Rates {#rates}\n\nsee {{ref: rates}} {{ref: i}}\n\n- i {#i}\n", "c.lgd": "## C\n\nto {{ref: rates}}\n"}
+    result = made(source, files, "html")
+    refs = [(r.text, r.target) for r in iter_tree_inlines(result.tree) if isinstance(r, CrossRef)]
+    assert refs == [("Annex A, 2", "rates"), ("2", "rates"), ("2(a)", "i"), ("1", "ld:b:rates"), ("1(a)", "ld:b:i"),
+                    ("Annex B, 1", "ld:b:rates")]
+    ids = re.findall(r' id="([^"]+)"', result.output)
+    assert len(set(ids)) == len(ids) and {"rates", "ld:b:rates", "ld:b:i"} <= set(ids)
+    going_on = made(source, files, overrides=CONTINUE).tree
+    assert [r.text for r in iter_tree_inlines(going_on) if isinstance(r, CrossRef)] == ["3", "3", "3(a)", "2", "2(a)", "2"]
+    document = parts(made(source, files, "docx").binary)["word/document.xml"].decode()
+    names = re.findall(r'w:bookmarkStart w:id="\d+" w:name="([^"]+)"', document)
+    assert len({n.lower() for n in names}) == len(names)
+    assert set(re.findall(r" REF (\S+) ", document)) <= set(names)
+
+
 def test_the_opening_of_an_annex_holds_an_anchor_only_below_a_heading() -> None:
     """The validator reads an annex after the text before it: with no heading above, it is the document's preamble (§4.4).
     What it reports as broken is broken in the output, and what it accepts resolves."""
@@ -377,6 +419,9 @@ WORD: dict[str, tuple[str, Callable[[str], str | None]]] = {
         + "# One {#one when=opt}\n\n## Sub\n\n# One {#one when=!opt}\n\n## Sub\n",
         {"a.lgd": "## P {#p when=opt}\n\n- i\n\n## P {#p when=!opt}\n\n### Under\n\n- i\n\n## Q\n\n### Under\n",
          "b.lgd": "## R\n\n### S\n\n## T\n", "c.lgd": "## U {#u}\n\n{{ref: u}} {{ref: one}}\n"}.get),
+    "a deeper heading first": (
+        TWO + "# One\n\n# Two\n\n## Under\n\n{{ref: bg}} {{ref: i}} {{ref: w}}\n",
+        {"a.lgd": "### Background {#bg}\n\n- i {#i}\n\n## Rates\n\n### More\n", "b.lgd": "#### Way down {#w}\n\n- x\n"}.get),
     "deep": (ONE + "# One\n\n## Two\n\n### Three\n",
              {"a.lgd": "## P\n\n### Q\n\n- a\n  - b {#b}\n\n#### R\n\n##### S\n\n###### T\n\ntext\n\n## P2\n\n{{ref: b}}\n"}.get),
 }
@@ -391,6 +436,20 @@ def test_word_counts_as_the_renderer_does(name: str, variant: str, numbering: st
     overrides = {**settings.get("overrides", {}), "attachments.numbering": numbering}
     result = render(source, format="text", resolve=read, **{**settings, "overrides": overrides})
     assert_planned_as_resolved(result, *plan_docx(result.tree))
+
+
+def test_word_counts_on_from_the_body_or_from_one_in_a_list_of_the_attachments_own() -> None:
+    """Under ``continue`` an article added in Word moves the numbers of the attachments, which are on its list."""
+    def heading_lists(**settings: object) -> list[tuple[int | None, int]]:
+        plan, _ = plan_docx(made(BODY, FILES, **settings).tree)
+        assert not any(num.start_overrides for num in plan.nums if num.id in {u.num_id for u in plan.units.values() if u.kind == "section"})
+        kinds = {num.id: next(a for a in plan.abstract_nums if a.id == num.abstract_id) for num in plan.nums}
+        found = dict.fromkeys(unit.num_id for unit in plan.units.values() if unit.kind == "section")
+        assert all(kinds[n].kind == "headings" for n in found)
+        return [(n, kinds[n].levels[0].start) for n in found]
+
+    assert [start for _, start in heading_lists()] == [1, 1, 1]
+    assert heading_lists(overrides=CONTINUE) == [(1, 1)]
 
 
 def _styles_of(data: bytes) -> list[tuple[str, str]]:
