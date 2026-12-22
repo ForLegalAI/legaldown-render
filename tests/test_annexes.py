@@ -45,6 +45,12 @@ CONTINUE = {"attachments.numbering": "continue"}
 NONE = {"numbering.scheme": "none"}
 
 
+#: Whether the validator reads what is before an attachment's first heading as text of a section, so that its assembler
+#: decides every condition there and an anchor there needs no heading above (0.6.0 does not).
+HEADED = not any(d.rule == "anchor-misplaced" for d in validate(
+    parse("- a {when=opt}\n"), fragment=True, fragment_kind="attachment").diagnostics)
+
+
 def front(*attachments: tuple[str, ...], extra: str = "", title: str = "Main") -> str:
     """Frontmatter that declares *attachments*, each ``(id, title, file)`` or ``(id, title, file, when)``."""
     declared = "".join(f'  - id: {a[0]}\n    title: "{a[1]}"\n    file: {a[2]}\n' + (f'    when: "{a[3]}"\n' if a[3:] else "")
@@ -521,15 +527,18 @@ def test_a_file_the_validator_does_not_ask_for_is_an_error(path: str) -> None:
 @pytest.mark.parametrize("text", ["- a {when=opt}\n- b {when=!opt}\n", "1. x\n   - deep {when=opt}\n", "x {#y when=opt}\n"])
 @pytest.mark.parametrize("body", ["# One\n", "Text.\n"])
 def test_a_condition_the_assembler_leaves_is_not_in_the_contract(body: str, text: str) -> None:
-    """Its files' openings are preambles to it: both alternatives would be in the contract."""
+    """Its files' openings are preambles to legaldown-validator 0.6.0: both alternatives would be in the contract."""
     source = front(("a", "A", "a.lgd"), extra=QUESTION) + body
     answers = {"opt": False, "who": "W"}
-    with pytest.raises(RenderRefused) as refused:
-        made(source, {"a.lgd": text + "\n## P\n"}, answers=answers)
-    (error,) = [d for d in refused.value.diagnostics if d.level == "error"]
-    assert error.rule == "render-not-processed" and "when=" in error.message and error.file == "main.lgd"
+    if HEADED:
+        assert "when" not in made(source, {"a.lgd": text + "\n## P\n"}, answers=answers).output
+    else:
+        with pytest.raises(RenderRefused) as refused:
+            made(source, {"a.lgd": text + "\n## P\n"}, answers=answers)
+        (error,) = [d for d in refused.value.diagnostics if d.level == "error"]
+        assert error.rule == "render-not-processed" and "when=" in error.message and error.file == "main.lgd"
     assert "when" not in made(source, {"a.lgd": "## P\n\n" + text}, answers=answers).output
-    assert ("Only if" if "#" in body else "{") in made(source, {"a.lgd": text + "\n## P\n"}).output
+    assert ("Only if" if "#" in body or HEADED else "{") in made(source, {"a.lgd": text + "\n## P\n"}).output
 
 
 def test_a_condition_the_assembler_decides_is_no_error() -> None:
@@ -843,14 +852,14 @@ def test_an_untrusted_style_names_the_part_of_a_reference_once() -> None:
         made(ONE + "# One\n", {}, overrides=twice, untrusted=True, document_root=".")
 
 
-def test_the_opening_of_an_annex_holds_an_anchor_only_below_a_heading() -> None:
-    """The validator reads an annex after the text before it: with no heading above, it is the document's preamble (§4.4).
-    What it reports as broken is broken in the output, and what it accepts resolves."""
+def test_an_anchor_in_the_opening_of_an_annex_is_what_the_validator_has_it() -> None:
+    """legaldown-validator 0.6.0 reads an annex after the text before it: with no heading above, it is the document's
+    preamble (§4.4). What it reports as broken is broken in the output, and what it accepts resolves."""
     files = {"a.lgd": "opening {#start}\n\n- item {#item}\n\n## P\n"}
     for body in ("", "# One\n\n"):
         result = made(ONE + body + "{{ref: start}} {{ref: item}}\n", files)
-        assert result.output.count("BROKEN REF") == len(found(result, "ref-broken")) == (0 if body else 2)
-        assert ("{#start}" in result.output) == (not body)
+        assert result.output.count("BROKEN REF") == len(found(result, "ref-broken")) == (0 if body or HEADED else 2)
+        assert ("{#start}" in result.output) == (not body and not HEADED)
 
 
 # -- One namespace ---------------------------------------------------------------------

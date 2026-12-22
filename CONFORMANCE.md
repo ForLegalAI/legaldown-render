@@ -316,14 +316,14 @@ within the document's own directory) is part of the document:
   path from the document, and its line there. Paths in it (images, links) are relative to it (§2.3) and are written in the
   output relative to the document.
 - With answers, a condition on a list item, or on a paragraph with an anchor, that stands in an attachment before its
-  first heading is not decided by the assembler. The render is refused (`render-not-processed`); a heading above it
-  makes it an ordinary one.
+  first heading is not decided by the assembler of `legaldown-validator` 0.6.0. The render is refused
+  (`render-not-processed`) when a condition is left; a heading above it makes it an ordinary one.
 - The title of an attachment reads the same as its heading, in a link to it and before a reference into it. A reference
   in the title says which part it leads to, unless that is the document or the attachment itself: "Prices under Annex B,
   1". Titles that refer into each other's attachments are a circle (`render-title-cycle`).
 - A reference to what stands in an attachment before its first heading, and has no number, reads as the attachment's title
-  (`ref-not-enumerated`). With no heading anywhere above it, that text is the document's preamble (§4.4) to the
-  validator, and an anchor there is text.
+  (`ref-not-enumerated`). With no heading anywhere above it, that text is the document's preamble (§4.4) to
+  `legaldown-validator` 0.6.0, and an anchor there is text.
 - The validator's `ldv-check-skipped` still counts `attachment-file-missing` among the checks not performed: it does not
   make that check, the renderer does.
 - In Word, the headings are paragraphs of the styles `Attachment Heading 1` to `Attachment Heading 5`.
