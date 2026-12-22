@@ -179,6 +179,11 @@ _TITLE = -1
 #: How many titles are worked out inside one another before the innermost is worked out first (``Resolver._titled``).
 _MAX_TITLE_DEPTH = 8
 
+#: The most work, in inline nodes and pieces of a title as written, thrown away in one document because a title has to be
+#: worked out again (``Resolver._titled``). Past it one that is reached too deep reads as its id, and
+#: ``render-title-limit`` says so: without a limit the time grows with the square of the document. No real one comes near.
+_MAX_TITLE_WORK = 100_000
+
 #: What a text that is shown in several places may depend on (``Resolver._depends``): the part of the document it is
 #: read in, since a reference into another names that, and when it is read, since an identifier may name one unit under
 #: one answer and another under the other.
@@ -356,6 +361,8 @@ class Resolver:
         self._titles_open = 0
         self._title: _Title | None = None
         self._terms_below = 0
+        # The work done on titles, and that thrown away.
+        self._title_nodes = self._title_waste = 0
         self.restart = style.attachments.numbering == "restart"
         # The directory of the document relative to the document root (§2.3),
         # or None when there is no root: the containment rule is then not checked.
@@ -1062,6 +1069,7 @@ class Resolver:
             self._nest += 1
             try:
                 for inline in inlines:
+                    self._title_nodes += self._titles_open > 0
                     if self._repeating:
                         self._term_work += 1
                     match inline:
@@ -1295,6 +1303,7 @@ class Resolver:
         return tuple(out)
 
     def _resolve_inline(self, inline: Inline) -> Inline | tuple[Inline, ...] | None:
+        self._title_nodes += self._titles_open > 0
         if self._repeating:
             self._term_work += 1
         match inline:
@@ -1426,7 +1435,8 @@ class Resolver:
         A title may show others, through ``{{attach:}}``, ``{{ref:}}`` or a term, and what each reads as must not depend on
         which was asked for first. So only the first title of a chain is worked out where it is asked for: one that is
         reached too deep inside others (:class:`_TitleTooDeep`) puts those aside until it is known itself, and they are
-        begun again. A title that shows itself reads as its id there, and ``render-title-cycle`` says so."""
+        begun again, up to :data:`_MAX_TITLE_WORK`. A title that shows itself reads as its id there, and
+        ``render-title-cycle`` says so."""
         known = self._titles_kept.get(title)
         if known is not None:
             return known
@@ -1438,14 +1448,23 @@ class Resolver:
                                f"or through other titles or terms; where the circle closes it shows the attachment's id.")
             return self._title_source(title)[0]
         if self._titles_open >= _MAX_TITLE_DEPTH:
-            raise _TitleTooDeep(title)
+            if self._title_waste < _MAX_TITLE_WORK:
+                raise _TitleTooDeep(title)
+            if self._stage == _DESIGNATING:
+                self._limit_hit()
+            elif self._stage == _FINAL:
+                self._warn("render-title-limit", "Titles of attachments show each other too deeply to resolve fully; some "
+                                                 "show the attachment's id.")
+            return self._title_source(title)[0]
         if self._titles_open:
             return self._title_worked_out(title)
         waiting = [title]
         while True:
+            before = self._title_nodes
             try:
                 text = self._title_worked_out(waiting[-1])
             except _TitleTooDeep as deeper:
+                self._title_waste += self._title_nodes - before
                 self._titles_pending.add(waiting[-1])
                 waiting.append(deeper.title)
                 continue
@@ -1472,6 +1491,7 @@ class Resolver:
         self._terms_open, self._seen, self._cut, self._title = [], set(), set(), title
         cycles, limited, self._limited = len(self._cycles), self._limited, False
         self._titles_open += 1
+        self._title_nodes += 1 + len(written) // 16
         self._titles_pending.add(title)
         try:
             with self._in(0, reader=title.reader, when=self._presence(self.metadata.attachments[at].when)
@@ -1721,7 +1741,8 @@ class Resolver:
         repeat = bool(cache.get(key))
         depth = self._terms_below + len(self._terms_open)
         too_nested = self._nest - self._nest_base >= _MAX_NEST and (depth or self._stage == _DESIGNATING)
-        if (depth >= _MAX_TERM_DEPTH or too_nested) and self._titles_open > 1 and self._title is not None:
+        if (depth >= _MAX_TERM_DEPTH or too_nested) and self._titles_open > 1 and self._title is not None \
+                and self._title_waste < _MAX_TITLE_WORK:
             raise _TitleTooDeep(self._title)  # for being inside others: on its own it may read in full
         if depth >= _MAX_TERM_DEPTH or too_nested or (repeat and self._term_work >= _MAX_TERM_WORK):
             # Terms that refer to each other this deeply or this often are

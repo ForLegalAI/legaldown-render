@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import DOCUMENTS, GOLDEN, run_cli, run_cli_text, spec_root
@@ -447,6 +448,13 @@ def test_a_document_that_begins_deeper_keeps_the_conditions_of_its_attachments()
     assert "see 1.1.1.2" in made(source, files).output
 
 
+@pytest.mark.parametrize("text", ["---\ntitle: X\n---\n\n## X {#x}\n", "# X {#x}\n"])
+def test_a_file_that_is_included_too_is_no_more_an_attachment_file(text: str) -> None:
+    result = made(front(("a", "A", "a.lgd")) + "# One\n\n{{ref: x}}\n\n{{include: a.lgd}}\n", {"a.lgd": text})
+    assert "[NOT PROCESSED: attachment a.lgd]" in result.output and "[BROKEN REF: x]" in result.output
+    assert any("not a LegalDown attachment file" in d.message for d in found(result, "render-not-processed"))
+
+
 def test_a_document_that_attaches_itself_says_so() -> None:
     source = front(("a", "A", "main.lgd"), ("b", "B", "./main.lgd"), ("c", "C", "main.pdf")) + "# One\n"
     result = made(source, {"main.lgd": source})
@@ -501,6 +509,26 @@ def test_terms_and_titles_inside_one_another_do_not_exhaust_the_stack() -> None:
             source += f'"T {inner}" {{{{def: t{k}x{n}}}}}\n\n'
     result = render(source, format="text", untrusted=True, document_root=".")
     assert "T " * 31 * 8 + "end" in result.output and not found(result, "render-term-limit")
+
+
+def test_titles_begun_again_cost_no_more_than_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each leaf is first met too deep, which begins the long title again."""
+    count = 0
+    work = Resolver._resolve_inline
+
+    def counted(self: Resolver, inline: Any) -> Any:
+        nonlocal count
+        count += 1
+        return work(self, inline)
+
+    monkeypatch.setattr(Resolver, "_resolve_inline", counted)
+    size = 1500
+    source = front(("c0", "{{attach: x}}" * size + "{{attach: c1}}", "x.pdf"),
+                   *((f"c{n}", f"{{{{attach: c{n + 1}}}}}", "x.pdf") for n in range(1, 7)),
+                   ("c7", "".join(f"{{{{attach: l{n}}}}}" for n in range(size)), "x.pdf"), ("x", "X", "x.pdf"),
+                   *((f"l{n}", f"L{n}", "x.pdf") for n in range(size)))
+    result = render(source + "# One\n", format="text")
+    assert count < 200_000 and any("too deeply" in d.message for d in found(result, "render-title-limit"))
 
 
 def test_a_title_shown_elsewhere_is_bounded() -> None:

@@ -53,8 +53,10 @@ MAX_ANNEX_TEXT = 5_000_000
 #: its own, so what is within this is within both.
 MAX_ANNEX_LINES = 50_000
 
-#: What makes a file no annex (§12.4, §15.3): it is reported by the validator and not drawn.
-_NO_ANNEX = frozenset({"attachment-has-frontmatter", "attachment-has-h1", "template-fragment-invalid"})
+#: What makes a file no annex (§12.4, §15.3): it is reported by the validator, once, and by the other name where the
+#: document includes the file too. It is not drawn.
+_NO_ANNEX = frozenset({"attachment-has-frontmatter", "attachment-has-h1", "include-has-frontmatter", "include-has-h1",
+                       "template-fragment-invalid"})
 
 
 class AnnexReader:
