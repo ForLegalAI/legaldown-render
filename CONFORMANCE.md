@@ -307,7 +307,7 @@ within the document's own directory) is part of the document:
   LegalDown, or is outside the document's directory (`../x.lgd`), stays a titled placeholder.
 - A file that does not exist is the Error `attachment-file-missing`. That one, a file that is no attachment file (it has
   frontmatter or a level 1 heading), one that cannot be parsed or nests too deeply, and any that would take the
-  attachments past 5,000,000 characters together (a file counts once for each attachment that declares it) show
+  attachments past 5,000,000 characters or 50,000 lines together (a file counts once for each attachment that declares it) show
   `[NOT PROCESSED: attachment path]`, under `attachments.render: omit` too.
 - Identifiers, terms and references are one set over all the files. A finding in an attachment names that file, by its
   path from the document, and its line there. Paths in it (images, links) are relative to it (§2.3) and are written in the

@@ -30,12 +30,14 @@ from legaldown import (
     Diagnostic,
     Document,
     LoadFile,
+    Metadata,
     PlacedMarker,
     Section,
     ValidationResult,
     parse,
     validate,
 )
+from legaldown.grammar import parse_condition
 
 from .build import normalize_source
 from .diagnostics import key_line
@@ -44,6 +46,11 @@ from .urls import printable
 #: The most annex text read in one render, in characters, a file counted once for every attachment that declares it: a
 #: short document can name one long file any number of times. Far beyond any real contract.
 MAX_ANNEX_TEXT = 5_000_000
+
+#: The same in lines. The validator checks references across no more than 50,000 blocks and 200,000 lines of attachment
+#: files: a file it left out would be drawn while every reference into it is reported as broken. A block has a line of
+#: its own, so what is within this is within both.
+MAX_ANNEX_LINES = 50_000
 
 #: What makes a file no annex (§12.4, §15.3): it is reported by the validator and not drawn.
 _NO_ANNEX = frozenset({"attachment-has-frontmatter", "attachment-has-h1", "template-fragment-invalid"})
@@ -58,13 +65,13 @@ class AnnexReader:
     answered as files that are not there; :meth:`own` drops what the validator says of it, since the renderer
     reports each include itself (``render-not-processed``).
 
-    A file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` is answered as not there too, so that
+    A file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES` is answered as not there too, so that
     the validator, which works through every declaration, is not given it either; it is in :attr:`excess`."""
 
     def __init__(self, resolve: LoadFile, document: Document) -> None:
         self._resolve = resolve
         self._declared = Counter(path for a in document.metadata.attachments if (path := annex_path(a.file)))
-        self._size = 0
+        self._size = self._lines = 0
         self.excess: set[str] = set()
         #: The text of each file that was asked for, None for one that is not there.
         self.texts: dict[str, str | None] = {}
@@ -76,16 +83,22 @@ class AnnexReader:
             text = self._resolve(path)
             if text is not None and not isinstance(text, str):
                 raise TypeError(f"resolve must return the text of the file or None, not {type(text).__name__}")
-            if text is not None:
-                size = len(text) * self._declared[path]
-                if self._size + size > MAX_ANNEX_TEXT:
-                    self.excess.add(path)
-                    text = None
-                else:
-                    self._size += size
-            # Normalized as the document is, so that the lines the validator names are the renderer's.
-            self.texts[path] = None if text is None else normalize_source(text)
+            self.texts[path] = None if text is None else self._within(path, text)
         return self.texts[path]
+
+    def _within(self, path: str, text: str) -> str | None:
+        """The *text* of the file at *path*, normalized as the document is, so that the lines the validator names are the
+        renderer's; None past the limits."""
+        times = self._declared[path]
+        size = self._size + len(text) * times
+        if size <= MAX_ANNEX_TEXT:
+            text = normalize_source(text)
+            lines = self._lines + (text.count("\n") + 1) * times
+            if lines <= MAX_ANNEX_LINES:
+                self._size, self._lines = size, lines
+                return text
+        self.excess.add(path)
+        return None
 
     @staticmethod
     def own(diagnostics: Iterable[Diagnostic]) -> list[Diagnostic]:
@@ -104,8 +117,9 @@ def shown(attachment: Attachment, path: str) -> str:
 
 
 def excess(name: str) -> str:
-    """What is said of *name* (:func:`shown`), a file past :data:`MAX_ANNEX_TEXT`."""
-    return f"{name} is not rendered: with it the attachments would hold more than {MAX_ANNEX_TEXT} characters together."
+    """What is said of *name* (:func:`shown`), a file past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES`."""
+    return (f"{name} is not rendered: with it the attachments would hold more than {MAX_ANNEX_TEXT} characters or "
+            f"{MAX_ANNEX_LINES} lines together.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,8 +234,6 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
         # Its shallowest heading is right under the attachment, whatever level it was written at.
         shift = top + 1 - min((section.level for section in annex.document.sections), default=top + 1)
         sections += [replace(section, level=section.level + shift) for section in annex.document.sections]
-    # Without the attachments, which play no part in it and would be gone through again for every file.
-    alone = replace(document.metadata, attachments=[])
     index_of = validate(replace(document, preamble=preamble, sections=sections, path=None)).index
     identifiers = [section.identifier for section in index_of.sections]
     markers: dict[int | None, list[PlacedMarker]] = {}
@@ -232,7 +244,7 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
     out: dict[int, Annex] = {}
     for index, annex in drawn.items():
         if annex.path not in numbers:
-            own = validate(replace(annex.document, metadata=alone, path=None)).index
+            own = validate(replace(annex.document, metadata=_numbering(document, annex.document), path=None)).index
             numbers[annex.path] = tuple(section.number for section in own.sections)
         opening, block = openings[index]
         first, count = firsts[index], len(annex.document.sections)
@@ -246,3 +258,12 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
                      *(replace(marker, section=at) for at in range(count) for marker in markers.get(first + at, ()))),
         )
     return out, tuple(identifiers[:len(document.sections)])
+
+
+def _numbering(document: Document, annex: Document) -> Metadata:
+    """What the numbers of *annex* depend on in the frontmatter of *document*: the questions its headings' conditions name,
+    since alternatives share a number (§15.8). The rest would be gone through again for every file."""
+    questions = document.metadata.questions
+    named = {parsed.question for section in annex.sections if (parsed := parse_condition(section.condition or ""))}
+    return Metadata(questions={name: question for name, question in questions.items() if name in named}
+                    if isinstance(questions, dict) else None)

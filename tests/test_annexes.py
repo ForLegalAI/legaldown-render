@@ -450,14 +450,32 @@ def test_a_template_with_too_much_attachment_text_is_refused_as_such(monkeypatch
     assert not [d for d in refused.value.diagnostics if d.rule == "attachment-file-missing"]
 
 
-def test_an_attachment_is_not_checked_against_every_other(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What each file's own validation is given does not grow with the number of attachments."""
+def test_an_attachment_is_not_checked_against_the_whole_frontmatter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What each file's own validation is given is what its numbers depend on."""
     given = []
     real = validate
-    monkeypatch.setattr("legaldown_render.annexes.validate",
-                        lambda document: (given.append(len(document.metadata.attachments)), real(document))[1])
-    made(front(*((f"a{n}", "A", f"{n}.lgd") for n in range(5))) + "# One\n", {f"{n}.lgd": "## P\n" for n in range(5)})
-    assert sorted(given) == [0] * 5 + [5]
+    monkeypatch.setattr("legaldown_render.annexes.validate", lambda document: (
+        given.append((len(document.metadata.attachments), sorted(document.metadata.questions))), real(document))[1])
+    files = {f"{n}.lgd": "## P\n" for n in range(4)} | {"4.lgd": "## P {#p when=opt}\n\n## Q {#p when=!opt}\n\n## R\n"}
+    source = front(*((f"a{n}", "A", f"{n}.lgd") for n in range(5)), extra=QUESTION) + "# One\n"
+    output = made(source, files).output
+    assert sorted(given) == [(0, [])] * 4 + [(0, ["opt"]), (5, ["opt", "who"])]
+    assert "1. P" in output and "1. Q" in output and "2. R" in output
+
+
+def test_a_file_the_validator_would_leave_out_is_not_drawn() -> None:
+    """It checks references across a limited number of blocks, and would report those into the rest as broken."""
+    source = front(("a", "A", "a.lgd"), ("b", "B", "b.lgd")) + "# One\n\n{{ref: p}} {{ref: q}}\n"
+    result = made(source, {"a.lgd": "## P {#p}\n" + "x\n\n" * 25_100, "b.lgd": "## Q {#q}\n"})
+    assert "[NOT PROCESSED: attachment a.lgd]" in result.output and "[BROKEN REF: p] B, 1" in result.output
+    assert len(found(result, "ref-broken")) == 1 and "50000 lines" in found(result, "render-not-processed")[0].message
+
+
+def test_an_untrusted_style_names_the_part_of_a_reference_once() -> None:
+    twice = {"references.scoped": "{scope}{scope} {reference}"}
+    assert "Annex AAnnex A 1" in made(ONE + "# One\n\n{{ref: p}}\n", {"a.lgd": "## P {#p}\n"}, overrides=twice).output
+    with pytest.raises(StyleError, match="may use {scope} once"):
+        made(ONE + "# One\n", {}, overrides=twice, untrusted=True, document_root=".")
 
 
 def test_the_opening_of_an_annex_holds_an_anchor_only_below_a_heading() -> None:
@@ -700,6 +718,11 @@ def test_libreoffice_shows_what_the_text_writer_prints() -> None:
                 text = render(source, format="text", resolve=read, **options)
                 rules = frozenset(d.rule for d in docx.diagnostics)
                 cases[f"c{len(cases)}"] = Shown(f"{name} {numbering}", style, text.tree, text.output, rules, docx.binary)
+    for numbering in ("restart", "continue"):  # a contents that leaves the attachments out
+        options = {"overrides": {"attachments.numbering": numbering, "contents.enabled": True, "contents.attachments": False}}
+        docx, text = (render(BODY, format=fmt, resolve=FILES.get, **options) for fmt in ("docx", "text"))
+        rules = frozenset(d.rule for d in docx.diagnostics)
+        cases[f"c{len(cases)}"] = Shown(f"articles only {numbering}", "default", text.tree, text.output, rules, docx.binary)
     exported = libreoffice_export({key: case.data for key, case in cases.items()})
     wrong: list[str] = []
     for key, case in cases.items():

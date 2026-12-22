@@ -205,7 +205,7 @@ just text.
 | `numbering.levels[].ref` | `{n}` | `{n}`, unless `numbering.scheme: none` |
 | `enumeration.levels[].label`, `paragraphs.format.label` | `{n}`, `{path}`, `{section}` | none |
 | `enumeration.levels[].ref`, `paragraphs.format.ref` | `{n}`, `{section}` | `{n}`, when lists are enumerated / paragraphs are numbered |
-| `references.scoped` | `{scope}`, `{reference}` | both, or the reference does not say where it points |
+| `references.scoped` | `{scope}`, `{reference}` | both, or the reference does not say where it points; an untrusted style may use each once |
 | `references.format` | `{designation}` | `{designation}`, or every reference reads the same |
 | `labels.condition` | `{condition}` | `{condition}`, as §15.8 requires the condition to be shown; an empty value is allowed and shows the bare condition |
 | `labels.condition_true`, `labels.condition_false` | `{question}`, `{condition}` | `{question}` or `{condition}`; an empty value shows the bare condition |
@@ -264,8 +264,8 @@ the label is blank), `{condition}` the condition as written. A shape whose label
 these four: they change nothing unless a style asks. A condition the validator rejects (`condition-invalid`) always
 takes `labels.condition`. Each label must name its question (and the choice ones the answer), or show `{condition}`;
 that `condition_false` and `condition_is_not` actually say "not" is the style's to get right, as no check can read
-the words. With `extends`, a label set in the parent applies to the child. An untrusted style may use each field once in each condition label (`labels.condition` too) and in
-`placeholders.blank`, so that it cannot multiply a long prompt or choice label. `{answer}` is written on one line,
+the words. With `extends`, a label set in the parent applies to the child. An untrusted style may use each field once in each condition label (`labels.condition` too), in
+`placeholders.blank` and in `references.scoped`, so that it cannot multiply a long prompt, choice label or title. `{answer}` is written on one line,
 and it is the value id when the choice's label is blank or another choice of the question has the same label, so that
 two conditions never read alike.
 

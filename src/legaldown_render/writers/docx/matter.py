@@ -252,11 +252,12 @@ class MatterWriter:
     def annex_outline(self, level: int) -> ET.Element | None:
         """The outline level of a heading in an attachment that the contents would list at *level*: Word's table of
         contents then lists it as the tree's does, down to the depth of the style and not at all where the contents
-        leaves the attachments out (:meth:`_outline`)."""
+        leaves the attachments out. That is said by the last level, which is deeper than any contents: at 9, body text,
+        LibreOffice goes by the level of the list the heading is on."""
         if not self.tree.contents:
             return None
         listed = any(entry.unit is None for entry in self.tree.contents)
-        return val("outlineLvl", min(level - 1, 9) if listed else 9)
+        return val("outlineLvl", min(level - 1, 8) if listed else 8)
 
     def attachments(self, annex: Callable[[AttachmentPart, int], list[ET.Element]]) -> list[ET.Element]:
         """The attachments heading and each attachment's title, condition label and file (§13.8), and what *annex*
