@@ -126,7 +126,9 @@ other Word-only assumption of the plan) is a manual checklist before each releas
 - **Line numbers (§16.9).** Every diagnostic names its line, the validator's and the renderer's
   own (`render-ref-ambiguous`, `ref-not-enumerated`, `render-not-processed`,
   `render-link-refused`, `path-not-relative`, `path-outside-root`, `render-term-limit`, `render-term-too-long`,
-  `render-designation-cycle`, `render-designation-limit`, `render-locale-fallback`, and the `render-docx-*` rules of the DOCX planner), and the CLI prints it as `file:line:`. The renderer's line is the
+  `render-designation-cycle`, `render-designation-limit`, `render-title-cycle`, `render-title-limit`,
+  `render-locale-fallback`, and the `render-docx-*` rules of the DOCX planner), and the CLI prints it as
+  `file:line:`. The renderer's line is the
   **first line of the block it is in**, as `Document.line_of` gives it, whatever line the
   directive itself is on: a paragraph's, a table's header row, a quote's first `>`, a code
   block's opening fence, a heading's (a section title); for a list item, the line of **its marker**

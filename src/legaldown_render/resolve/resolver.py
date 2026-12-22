@@ -22,7 +22,8 @@ and ``render-not-processed`` for constructs beyond the Rendering level (§17.5),
 ``{{term:}}`` may show, ``render-term-limit`` for terms that refer to each other too deeply or too often
 (or are nested too deeply inside one another's formatting), ``render-designation-cycle`` and
 ``render-designation-limit`` for headings that cannot be designated in full under the ``none`` scheme (§13.3),
-and the two file-reference rules of §2.3, which the validator does not check yet:
+``render-title-cycle`` and ``render-title-limit`` for the title of an attachment that is not shown in full where another
+text shows it, and the two file-reference rules of §2.3, which the validator does not check yet:
 ``path-not-relative`` for a path with a URI scheme or an absolute one, and
 ``path-outside-root`` for one that leaves the document root, when a root is
 configured. They apply to every file reference: an ``{{include:}}``,
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import accumulate
@@ -175,7 +176,7 @@ _TERM_TEXTS_PER_TERM = 32
 #: ``Resolver._reader`` while the title of the document or an attachment is worked out as references into it show it.
 _TITLE = -1
 
-#: How many titles of attachments are worked out inside one another (``Resolver._titled``).
+#: How many titles are worked out inside one another before the innermost is worked out first (``Resolver._titled``).
 _MAX_TITLE_DEPTH = 8
 
 #: What a text that is shown in several places may depend on (``Resolver._depends``): the part of the document it is
@@ -220,6 +221,25 @@ _DESIGNATION_LIMIT = (
 #: headings that refer to each other being worked out; then everything (see
 #: ``Resolver.run``).
 _EARLY, _DESIGNATING, _FINAL = range(3)
+
+
+class _Title(NamedTuple):
+    """A title as it is shown elsewhere (see ``Resolver._titled``)."""
+
+    #: The index of its attachment, None for the document's.
+    attachment: int | None
+    #: The part of the document it is read in: 0 for a link to the attachment, or _TITLE for a reference that names it.
+    reader: int
+    #: What references can be resolved from meanwhile (``Resolver._stage``).
+    stage: int
+
+
+class _TitleTooDeep(Exception):
+    """*title* is inside too many other titles, or terms of theirs, to be worked out there."""
+
+    def __init__(self, title: _Title) -> None:
+        super().__init__(title)
+        self.title = title
 
 
 class _TermText(NamedTuple):
@@ -327,10 +347,15 @@ class Resolver:
         self._depends = 0
         self._section_scopes: list[int] = []
         self._starts: dict[int, int] = {}  # the first number of each attachment's sections (AttachmentPart.start)
-        # The titles shown elsewhere, by attachment, reader and stage, and those to forget (see _titled).
-        self._titles_kept: dict[tuple[int | None, int, int], str] = {}
-        self._titles_cut: list[tuple[int | None, int, int]] = []
+        # The titles shown elsewhere, and those to forget (see _titled).
+        self._titles_kept: dict[_Title, str] = {}
+        self._titles_cut: list[_Title] = []
+        # Those being worked out, or put aside for another, how many are inside one another, the innermost, and how many
+        # terms are open around it.
+        self._titles_pending: set[_Title] = set()
         self._titles_open = 0
+        self._title: _Title | None = None
+        self._terms_below = 0
         self.restart = style.attachments.numbering == "restart"
         # The directory of the document relative to the document root (§2.3),
         # or None when there is no root: the containment rule is then not checked.
@@ -438,7 +463,7 @@ class Resolver:
                 sections, preambles = self._structure_all(designations)
         self._section_texts = [section.designation or "" for section in sections]
         self._stage = _FINAL
-        self._gather_titles()
+        self._gather_titles(index for index, _ in shown)
         resolve = self._resolve_inlines
         # In document order, so that the first of several definitions of a
         # term is the one that keeps its anchor.
@@ -1393,56 +1418,97 @@ class Resolver:
     def _scope_title(self, scope: int) -> str:
         """The title of a part of the document as a reference into it shows it: the attachment's or the document's, its
         blanks filled in, on one line, at most :data:`_MAX_DESIGNATION_TEXT` characters of it."""
-        at = self.scopes[scope].attachment
-        if at is None:
-            return self._titled(None, _TITLE, "", self.metadata.title, "title")
-        attachment = self.metadata.attachments[at]
-        return self._titled(at, _TITLE, attachment.id, attachment.title or attachment.id, "attachments", at, "title")
+        return self._titled(_Title(self.scopes[scope].attachment, _TITLE, self._stage))
 
-    def _titled(self, at: int | None, reader: int, own: str, title: str, *key: Any) -> str:
-        """The *title* of the attachment at index *at*, or of the document, as *reader* sees it; *key* is its place in
-        the frontmatter. It is worked out once, with no term open whatever term's text asks for it first, and reads
-        *own* inside itself, and past :data:`_MAX_TITLE_DEPTH` titles that each name the next. What a heading being
-        designated cuts short (:meth:`_designation`) is forgotten when that is done."""
-        kept = at, reader, self._stage
-        known = self._titles_kept.get(kept)
+    def _titled(self, title: _Title) -> str:
+        """The text of *title*, worked out once.
+
+        A title may show others, through ``{{attach:}}``, ``{{ref:}}`` or a term, and what each reads as must not depend on
+        which was asked for first. So only the first title of a chain is worked out where it is asked for: one that is
+        reached too deep inside others (:class:`_TitleTooDeep`) puts those aside until it is known itself, and they are
+        begun again. A title that shows itself reads as its id there, and ``render-title-cycle`` says so."""
+        known = self._titles_kept.get(title)
         if known is not None:
             return known
+        if title in self._titles_pending:
+            if self._stage == _FINAL and title.attachment is not None:
+                with self._at(self.key_line("attachments", title.attachment, "title")):
+                    self._warn("render-title-cycle",
+                               f"The title of attachment '{printable(self._title_source(title)[0])}' shows itself, directly "
+                               f"or through other titles or terms; where the circle closes it shows the attachment's id.")
+            return self._title_source(title)[0]
         if self._titles_open >= _MAX_TITLE_DEPTH:
-            return own
-        self._titles_kept[kept] = own
-        state = self._terms_open, self._seen, self._cut, self._depends, self._nest_base
-        self._terms_open, self._seen, self._cut = [], set(), set()
+            raise _TitleTooDeep(title)
+        if self._titles_open:
+            return self._title_worked_out(title)
+        waiting = [title]
+        while True:
+            try:
+                text = self._title_worked_out(waiting[-1])
+            except _TitleTooDeep as deeper:
+                self._titles_pending.add(waiting[-1])
+                waiting.append(deeper.title)
+                continue
+            waiting.pop()
+            if not waiting:
+                return text
+
+    def _title_source(self, title: _Title) -> tuple[str, str, tuple[Any, ...]]:
+        """What *title* reads inside itself, the title as written, and its place in the frontmatter."""
+        at = title.attachment
+        if at is None:
+            return "", self.metadata.title, ("title",)
+        attachment = self.metadata.attachments[at]
+        return attachment.id, attachment.title or attachment.id, ("attachments", at, "title")
+
+    def _title_worked_out(self, title: _Title) -> str:
+        """The text of *title*, with no term open: what a term's text asks for is the whole title. How deep it is inside
+        terms and titles still counts (``_terms_below``). What a heading being designated cuts short
+        (:meth:`_designation`) is forgotten when that is done."""
+        at = title.attachment
+        _, written, key = self._title_source(title)
+        state = self._terms_open, self._seen, self._cut, self._depends, self._terms_below, self._title
+        self._terms_below += len(self._terms_open)
+        self._terms_open, self._seen, self._cut, self._title = [], set(), set(), title
         cycles, limited, self._limited = len(self._cycles), self._limited, False
         self._titles_open += 1
+        self._titles_pending.add(title)
         try:
-            with self._in(0, reader=reader, when=self._presence(self.metadata.attachments[at].when)
+            with self._in(0, reader=title.reader, when=self._presence(self.metadata.attachments[at].when)
                           if at is not None else ALWAYS):
-                text = self._plain_value(title, *key)
-            if reader == _TITLE:
-                text = " ".join(text.split())
+                text = self._plain_value(written, *key)
+                if title.reader == _TITLE:
+                    text = " ".join(text.split())
                 if len(text) > _MAX_DESIGNATION_TEXT:
                     text = text[:_MAX_DESIGNATION_TEXT].rstrip() + "\u2026"
-            self._titles_kept[kept] = text
-        finally:
-            self._titles_open -= 1
-            self._terms_open, self._seen, self._cut, self._depends, self._nest_base = state
+                    if self._stage == _FINAL:
+                        with self._at(self.key_line(*key)):
+                            self._warn("render-title-limit",
+                                       f"A reference that shows the title '{printable(text[:40])}...' shows only its first "
+                                       f"{_MAX_DESIGNATION_TEXT} characters.")
+            self._titles_kept[title] = text
             if len(self._cycles) != cycles or self._limited:
-                self._titles_cut.append(kept)
+                self._titles_cut.append(title)
+        finally:
+            self._titles_pending.discard(title)
+            self._titles_open -= 1
+            self._terms_open, self._seen, self._cut, self._depends, self._terms_below, self._title = state
             self._limited = self._limited or limited
         return text
 
-    def _gather_titles(self) -> None:
-        """Work out the title of every part as a reference shows it, before any reference is resolved for good: each on its
-        own, not inside another that is still being worked out. No reference is ambiguous until the titles are known, so
-        what is wrong with one in a title is said where that is read again: as the heading of its attachment, or for a
-        link to an attachment (whose text is worked out anew for that) that is not shown."""
+    def _gather_titles(self, shown: Iterable[int]) -> None:
+        """Work out the title of every part as a reference shows it, and those of the attachments *shown* as a link shows
+        them, before any reference is resolved for good. No reference is ambiguous until the first are known, so what is
+        wrong with one in a title is said where that is read again: as the heading of its attachment, or for a link to
+        an attachment (whose text is worked out anew for that)."""
         same_title: dict[str, list[int]] = {}
         if len(self.scopes) > 1:
             for number in range(len(self.scopes)):
                 same_title.setdefault(self._scope_title(number), []).append(number)
-            self._titles_kept = {key: text for key, text in self._titles_kept.items() if key[1] == _TITLE}
+            self._titles_kept = {title: text for title, text in self._titles_kept.items() if title.reader == _TITLE}
         self._same_title = same_title
+        for index in shown:
+            self._titled(_Title(index, 0, self._stage))
 
     def _cut_text(self, text: str) -> str:
         """*text*, a heading's designation, as a reference shows it: at most
@@ -1653,8 +1719,11 @@ class Resolver:
                 self._cut |= kept.cut
                 return kept.text
         repeat = bool(cache.get(key))
-        too_nested = self._nest - self._nest_base >= _MAX_NEST and (self._terms_open or self._stage == _DESIGNATING)
-        if len(self._terms_open) >= _MAX_TERM_DEPTH or too_nested or (repeat and self._term_work >= _MAX_TERM_WORK):
+        depth = self._terms_below + len(self._terms_open)
+        too_nested = self._nest - self._nest_base >= _MAX_NEST and (depth or self._stage == _DESIGNATING)
+        if (depth >= _MAX_TERM_DEPTH or too_nested) and self._titles_open > 1 and self._title is not None:
+            raise _TitleTooDeep(self._title)  # for being inside others: on its own it may read in full
+        if depth >= _MAX_TERM_DEPTH or too_nested or (repeat and self._term_work >= _MAX_TERM_WORK):
             # Terms that refer to each other this deeply or this often are
             # not resolved further: like a cut, the reference shows its label
             # or id, and nothing is kept.
@@ -1668,7 +1737,7 @@ class Resolver:
                 )
             return None
         self._repeating += repeat
-        outermost = not self._terms_open
+        outermost = not depth
         outer_base = self._nest_base
         if outermost:
             self._nest_base = self._nest
@@ -1797,10 +1866,7 @@ class Resolver:
             return FailureMarker(f"[UNKNOWN ATTACHMENT: {attachment_id}]")
         meant = self._meant(self.attached.get(attachment_id))
         index = meant.index if meant is not None else None
-        if index is not None and len(self.attached[attachment_id]) > 1:
-            title = self.metadata.attachments[index].title or attachment_id
         anchor = self.attachment_anchors.get(index) if index is not None else None
-        key = ("attachments", index, "title") if index is not None else ()
         if anchor is not None:
             href = "#" + anchor
         else:
@@ -1817,7 +1883,7 @@ class Resolver:
         text = directive.params.get("label")
         if not text:
             # As the attachment's own heading reads, wherever this stands (see _resolve_attachment).
-            text = self._titled(index, 0, attachment_id, title, *key) if index is not None else title
+            text = self._titled(_Title(index, 0, self._stage)) if index is not None else title
         return Value("attach", text, href)
 
     def _choose(self, directive: Directive, question_id: str) -> Inline:

@@ -476,9 +476,37 @@ def test_titles_that_name_one_attachment_through_the_next_end() -> None:
 def test_attachment_titles_that_link_to_each_other_end() -> None:
     """Without a reader too: each title is worked out once, and reads as its id inside itself."""
     source = front(("a", "X {{attach: a}}", "a.pdf"), ("b", "Y {{attach: c}}", "b.pdf"), ("c", "Z {{attach: b}}", "c.pdf"))
-    assert "see Y Z b" in render(source + "# One\n\nsee {{attach: b}} {{attach: a}}\n", format="text").output
+    result = render(source + "# One\n\nsee {{attach: b}} {{attach: a}}\n", format="text")
+    assert "see Y Z b" in result.output and found(result, "render-title-cycle")
     many = [(f"a{n}", f"X {{{{attach: a{n + 1}}}}} {{{{attach: a{n + 1}}}}}", f"a{n}.pdf") for n in range(60)]
     assert "X X" in render(front(*many, ("a60", "Z", "z.pdf")) + "# One\n", format="text").output
+
+
+@pytest.mark.parametrize("body", ["{{attach: a0}}\n\n{{attach: a15}}", "{{attach: a15}}\n\n{{attach: a0}}"])
+def test_a_long_chain_of_titles_reads_in_full(body: str) -> None:
+    source = front(*((f"a{n}", f"T{n} {{{{attach: a{n + 1}}}}}", "x.pdf") for n in range(30)), ("a30", "end", "x.pdf"))
+    result = render(source + f"# One\n\n{body}\n", format="text")
+    whole = [" ".join([*(f"T{n}" for n in range(first, 30)), "end"]) for first in range(31)]
+    output = result.output.splitlines()
+    assert output.count(whole[0]) == 2 and output.count(whole[15]) == 2 and all(line in output for line in whole)
+    assert not [d for d in result.diagnostics if d.rule.startswith(("render-title", "render-term"))]
+
+
+def test_terms_and_titles_inside_one_another_do_not_exhaust_the_stack() -> None:
+    """A limit on open terms that began again in every title would be no limit."""
+    source = front(*((f"a{k}", f"{{{{term: t{k}x0}}}}", f"a{k}.pdf") for k in range(8)), ("a8", "end", "z.pdf")) + "# One\n\n"
+    for k in range(8):
+        for n in range(31):
+            inner = f"{{{{term: t{k}x{n + 1}}}}}" if n < 30 else f"{{{{attach: a{k + 1}}}}}"
+            source += f'"T {inner}" {{{{def: t{k}x{n}}}}}\n\n'
+    result = render(source, format="text", untrusted=True, document_root=".")
+    assert "T " * 31 * 8 + "end" in result.output and not found(result, "render-term-limit")
+
+
+def test_a_title_shown_elsewhere_is_bounded() -> None:
+    source = front(*((f"a{n}", f"{{{{attach: a{n + 1}}}}}" * 20, "x.pdf") for n in range(7)), ("a7", "end", "x.pdf"))
+    result = render(source + "# One\n", format="text")
+    assert len(result.output) < 200_000 and found(result, "render-title-limit")
 
 
 def test_an_attachment_nested_too_deeply_stops_only_itself() -> None:
@@ -816,6 +844,9 @@ def test_one_file_by_two_paths_is_an_error_as_for_the_validator(tmp_path: Path) 
         pytest.skip("no symbolic links here")
     result = render(TWO + "# One\n", format="text", resolve=file_loader(tmp_path))
     assert len(found(result, "ldv-file-spelling-duplicate")) == 1
+    for overrides in ({}, {"attachments.render": "omit"}):
+        output = render(TWO + "# One\n", format="text", resolve=file_loader(tmp_path), overrides=overrides).output
+        assert "1. P" in output and "Annex B" in output and "[NOT PROCESSED: attachment b.lgd]" in output
     with pytest.raises(RenderRefused):
         render(TWO + "# One\n", format="text", resolve=file_loader(tmp_path), strict=True)
 

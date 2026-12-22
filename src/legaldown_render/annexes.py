@@ -166,6 +166,7 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
     refused: dict[int, str] = {}
     diagnostics: list[Diagnostic] = []
     parsed: dict[str, Document | None] = {}
+    read = {identity: path for path in reader.texts if (identity := reader.identify(path))}
 
     def report(rule: str, level: str, message: str, index: int) -> None:
         diagnostics.append(Diagnostic(rule=rule, level=level, message=message, file=document.filename,
@@ -179,6 +180,11 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
                 refused[index] = path
                 report("render-not-processed", "error",
                        f"{shown(attachment, path)} is the document itself and is not rendered in it.", index)
+            elif path.endswith(LEGALDOWN_EXTENSIONS) and (same := read.get(reader.identify(path) or "")) is not None:
+                # Nor for a file it has by another path, which is an Error of its own.
+                refused[index] = path
+                report("render-not-processed", "error",
+                       f"{shown(attachment, path)} is the file '{printable(same)}' and is not rendered again.", index)
             continue
         text = reader.texts[path]
         name = shown(attachment, path)
