@@ -544,10 +544,10 @@ def test_titles_are_not_begun_again_for_every_heading(monkeypatch: pytest.Monkey
     count = 0
     work = Resolver._title_worked_out
 
-    def counted(self: Resolver, title: Any) -> str:
+    def counted(self: Resolver, title: Any, **options: Any) -> str:
         nonlocal count
         count += 1
-        return work(self, title)
+        return work(self, title, **options)
 
     monkeypatch.setattr(Resolver, "_title_worked_out", counted)
     many = "".join(f"{{{{attach: l{n}}}}}" for n in range(300))
@@ -557,6 +557,39 @@ def test_titles_are_not_begun_again_for_every_heading(monkeypatch: pytest.Monkey
     heads = "".join(f"# H{n} {{{{attach: c0}}}} {{{{ref: h0}}}} {{#h{n}}}\n\n" for n in range(1000))
     result = render(source + heads, format="text", overrides=NONE)
     assert count < 200_000 and "H999" in result.output
+
+
+def test_a_title_that_refers_back_to_a_heading_reads_whole() -> None:
+    source = front(("s", "Schedule to {{ref: fees}}", "s.pdf"))
+    result = render(source + "# Services in {{attach: s}} {{ref: end}}\n\n# Fees by {{attach: s}} {#fees}\n\n# End {#end}\n\n"
+                    "See {{ref: fees}}.\n", format="text", overrides=NONE)
+    assert "See Fees by Schedule to Fees by" in result.output and found(result, "render-designation-cycle")
+
+
+def test_a_heading_that_shows_a_title_with_a_reference_is_referred_to_as_it_reads() -> None:
+    source = front(("s", "Schedule to {{ref: fees}}", "s.pdf"))
+    result = render(source + "# Services in {{attach: s}} {#services}\n\n# Fees {#fees}\n\nSee {{ref: services}}.\n",
+                    format="text", overrides=NONE)
+    assert "See Services in Schedule to Fees." in result.output and "BROKEN" not in result.output
+
+
+def test_a_title_that_reads_a_cut_one_is_not_kept() -> None:
+    source = front(("s", "Schedule to {{ref: fees}}", "s.pdf"), ("u", "Annex with {{attach: s}}", "u.pdf"))
+    for first in ("{{attach: s}} and {{attach: u}}", "{{attach: u}} and {{attach: s}}"):
+        result = render(source + f"# Fees by {first} {{#fees}}\n\n# Work under {{{{attach: u}}}} {{#work}}\n\n"
+                        "# End {{ref: fees}}\n\nSee {{ref: work}}\n", format="text", overrides=NONE)
+        heading = next(line for line in result.output.splitlines() if line.startswith("Work under"))
+        assert f"See {heading}" in result.output
+
+
+@pytest.mark.parametrize("files", [{"a.lgd": "## P\n"}, {"a.lgd": "## P\n\n{{include: b.lgd}}\n", "b.lgd": "## P\n"}])
+def test_a_reference_only_an_include_would_hold_is_an_error(files: dict[str, str]) -> None:
+    more = [("b", "B", "b.lgd")] if len(files) > 1 else []
+    body = "# One\n\n{{ref: p-2}} {{ref: p-3}}\n" + ("" if more else "\n{{include: a.lgd}}\n")
+    result = made(front(("a", "A", "a.lgd"), *more) + body, files)
+    for name in re.findall(r"\[BROKEN REF: ([^]]+)\]", result.output):
+        assert [d.level for d in found(result, "ref-broken") if f"'{name}'" in d.message] == ["error"], name
+    assert "[BROKEN REF: p-3]" in result.output
 
 
 def test_a_title_shown_elsewhere_is_bounded() -> None:
