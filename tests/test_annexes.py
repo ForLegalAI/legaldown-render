@@ -6,9 +6,10 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
-from conftest import DOCUMENTS, GOLDEN, run_cli_text, spec_root
+from conftest import DOCUMENTS, GOLDEN, run_cli, run_cli_text, spec_root
 from docx_support import (
     W,
     libreoffice_export,
@@ -744,6 +745,54 @@ def test_the_command_line_reads_the_files_when_told_to() -> None:
     read = run_cli_text(path, "-f", "text", "--attachments", "-o", "-")
     assert read.returncode == 0 and read.stdout == (GOLDEN / "annexes.default.txt").read_text(encoding="utf-8")
     assert f"{DOCUMENTS / 'schedules' / 'pricing.lgd'}:19: warning: [anchor-autogen-collision]" in read.stderr
+
+
+def test_standard_input_is_at_the_root_for_the_files_too(tmp_path: Path) -> None:
+    """``--root``: standard input counts as at that directory, so what it attaches is read there and nowhere else."""
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    for directory in (root, elsewhere):
+        directory.mkdir()
+        (directory / "a.lgd").write_text(f"## In {directory.name}\n", encoding="utf-8")
+    for extra, shown in ((["--untrusted", "--root", str(root)], "In root"), ([], "In elsewhere")):
+        done = run_cli("-", "-f", "text", "--attachments", *extra, stdin=ONE + "# One\n", cwd=elsewhere)
+        assert done.returncode == 0 and shown in done.stdout.decode("utf-8")
+
+
+def test_one_file_by_two_paths_is_an_error_as_for_the_validator(tmp_path: Path) -> None:
+    (tmp_path / "a.lgd").write_text("## P\n", encoding="utf-8")
+    try:
+        (tmp_path / "b.lgd").symlink_to(tmp_path / "a.lgd")
+    except OSError:
+        pytest.skip("no symbolic links here")
+    result = render(TWO + "# One\n", format="text", resolve=file_loader(tmp_path))
+    assert len(found(result, "ldv-file-spelling-duplicate")) == 1
+    with pytest.raises(RenderRefused):
+        render(TWO + "# One\n", format="text", resolve=file_loader(tmp_path), strict=True)
+
+
+def test_a_finding_about_word_is_made_in_each_file() -> None:
+    long = "- x\n" * 28
+    result = made(TWO + "text\n\n" * 40 + "# One\n\n" + long, {"a.lgd": "## P\n\n" + long, "b.lgd": long}, "docx")
+    assert [(d.file, d.line) for d in found(result, "render-docx-letter-overflow")] == [
+        ("main.lgd", 121), ("a.lgd", 30), ("b.lgd", 28)]
+
+
+def test_an_attachment_without_an_id_takes_no_identifier() -> None:
+    source = ONE.replace("id: a", 'id: ""').replace("Annex A", "Fees") + "# One\n\n{{ref: fees}}\n"
+    result = made(source, {"a.lgd": "## Fees\n"})
+    assert "BROKEN" not in result.output and not found(result, "ref-broken") and "Fees, 1" in result.output
+
+
+@pytest.mark.parametrize(("title", "count"), [("Main", 0), ("", 1)])
+def test_a_reference_into_a_document_with_no_title_is_ambiguous(title: str, count: int) -> None:
+    source = ONE.replace('title: "Main"', f'title: "{title}"') + "# One {#one}\n"
+    result = made(source, {"a.lgd": "## P {#p}\n\n{{ref: one}} {{ref: p}}\n"})
+    assert len(found(result, "render-ref-ambiguous")) == count
+
+
+def test_an_ambiguous_heading_is_found_whatever_was_read_first() -> None:
+    source = front(("a", "About {{ref: s1}}", "a.pdf")) + "# S {#s1}\n\n{{ref: s1}}\n\n# On {{attach: a}}\n\n# S {#s2}\n"
+    assert found(made(source, {}, overrides=NONE), "render-ref-ambiguous")
 
 
 def test_an_untrusted_document_reads_only_through_the_callers_reader() -> None:

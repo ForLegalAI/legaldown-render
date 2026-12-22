@@ -437,6 +437,8 @@ class Resolver:
                 sections, preambles = self._structure_all(designations)
         self._section_texts = [section.designation or "" for section in sections]
         self._stage = _FINAL
+        # A title read in an earlier pass may have filled these before every unit was known.
+        self._pools, self._same_title = {}, None
         resolve = self._resolve_inlines
         # In document order, so that the first of several definitions of a
         # term is the one that keeps its anchor.
@@ -574,15 +576,17 @@ class Resolver:
         self._section_scopes = []
         out: list[Section] = []
         preambles: list[tuple[Block, ...]] = []
-        ends: list[tuple[Presence, int]] = []  # each part so far: when it appears, and its last number
+        ends: dict[Presence, int] = {}  # the last number of the parts so far, by when they appear
         # Part after part, so that an identifier two of them share is the anchor of the unit in the first.
         for number, scope in enumerate(self.scopes):
             before = 0
             if not self.restart:
-                before = max((end for presence, end in ends if not self._exclusive(presence, scope.presence)), default=0)
+                before = max((end for presence, end in ends.items() if not self._exclusive(presence, scope.presence)),
+                             default=0)
             if scope.attachment is not None:
                 self._starts[scope.attachment] = before + 1
-            ends.append((scope.presence, before + max((int(n.split(".")[0]) for n in scope.numbers), default=0)))
+            last = before + max((int(n.split(".")[0]) for n in scope.numbers), default=0)
+            ends[scope.presence] = max(ends.get(scope.presence, 0), last)
             with self._in(number):
                 self._section_index = None
                 sections = self._number_part(scope, before, len(out), designations)
@@ -1475,7 +1479,11 @@ class Resolver:
                 self._same_title = {}
                 for number in range(len(self.scopes)):
                     self._same_title.setdefault(self._scope_title(number), []).append(number)
-            parts = sorted({*parts, *self._same_title[self._scope_title(target.scope)]})
+            title = self._scope_title(target.scope)
+            parts = [*parts, *self._same_title[title]]
+            if not title:  # nothing says that the number is not one of the reference's own part (see _scoped)
+                parts.append(self._space(self._reader, opening))
+            parts = sorted(set(parts))
         pool = self._pools.get((tuple(parts), designation))
         if pool is None:
             pool = self._pools[tuple(parts), designation] = _Pool({}, {})

@@ -31,7 +31,7 @@ from typing import Literal, NamedTuple
 
 from legaldown import Diagnostic
 
-from ..diagnostics import by_line, located
+from ..diagnostics import FileLine, by_line, located
 from ..style.model import LevelFormat, Style
 from ..tree import (
     AttachmentPart,
@@ -635,7 +635,12 @@ class _Planner:
         self.formats = tree.formats
         self.textual = tree.formats.scheme == "none"
         self.diagnostics: list[Diagnostic] = []
-        self.found: dict[tuple[str, str, str], int] = {}
+        self.found: dict[tuple[str, str, str, str], int] = {}
+        #: The attachment files, in order (see :meth:`place`).
+        self.files: dict[str, int] = {}
+        for _, line in iter_located_attachment_inlines(tree):
+            if isinstance(line, FileLine):
+                self.files.setdefault(line.file, len(self.files) + 1)
         self.sim = WordNumbering()
         self.abstracts: list[_Abstract] = []
         self.nums: list[Num] = []
@@ -712,10 +717,10 @@ class _Planner:
         return num
 
     def report(self, rule: str, level: str, message: str, line: int | None) -> None:
-        """Record a finding; the same one (rule, level, message) again is one, at the lowest line."""
-        key = (rule, level, message)
-        index = self.found.get(key)
+        """Record a finding; the same one (rule, level, message) again in a file is one, at the lowest line."""
         found = Diagnostic(rule=rule, level=level, message=message, **located(line, self.file))
+        key = (rule, level, message, found.file)
+        index = self.found.get(key)
         if index is None:
             self.found[key] = len(self.diagnostics)
             self.diagnostics.append(found)
@@ -723,6 +728,10 @@ class _Planner:
             known = self.diagnostics[index]
             if line is not None and (known.line is None or line < known.line):
                 self.diagnostics[index] = found
+
+    def place(self, line: int | None) -> tuple[int, bool, int]:
+        """Where *line* is, to put findings in order: the document's lines first, then those of each attachment file."""
+        return (self.files.get(line.file, 0) if isinstance(line, FileLine) else 0, line is None, line or 0)
 
     # -- references, bookmarks and the table of contents -----------------------------
 
@@ -867,7 +876,7 @@ class _Planner:
         for finding in self.unreferable:
             groups.setdefault((finding.kind, finding.group or finding.reason), []).append(finding)
         for (kind, _), members in groups.items():
-            members.sort(key=lambda m: (m.found.line is None, m.found.line or 0))
+            members.sort(key=lambda m: self.place(m.found.line))
             first = members[0]
             reason = first.reason
             text, shown = printable(first.found.text), printable(first.shown)
@@ -961,7 +970,7 @@ class _Planner:
             for inline, line in (*iter_located_body_inlines(self.tree), *iter_located_attachment_inlines(self.tree)):
                 if isinstance(inline, CrossRef) and inline.target_unit in found and line is not None:
                     known = found[inline.target_unit]
-                    if known.line is None or line < known.line:
+                    if known.line is None or self.place(line) < self.place(known.line):
                         found[inline.target_unit] = known._replace(line=line)
         built = self.references(found)
         cyclic, order = self.cyclic_titles(built)
@@ -1304,7 +1313,7 @@ class _Planner:
         """One ``render-docx-section-label`` for each group: the first place by line, and how many more do the same
         (as for the references that fail alike)."""
         for members in self.label_findings.values():
-            members.sort(key=lambda m: (m[0] is None, m[0] or 0))
+            members.sort(key=lambda m: self.place(m[0]))
             line, message = members[0]
             if len(members) > 1:
                 message += f" {len(members) - 1} more {'places do' if len(members) > 2 else 'place does'} the same."

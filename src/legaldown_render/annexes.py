@@ -37,6 +37,7 @@ from legaldown import (
     parse,
     validate,
 )
+from legaldown.files import loader_identity
 from legaldown.grammar import parse_condition
 
 from .build import normalize_source
@@ -85,6 +86,11 @@ class AnnexReader:
                 raise TypeError(f"resolve must return the text of the file or None, not {type(text).__name__}")
             self.texts[path] = None if text is None else self._within(path, text)
         return self.texts[path]
+
+    def identify(self, path: str) -> str | None:
+        """Which file is read for *path*, when the caller's reader can say (``file_loader``'s can): the validator and the
+        assembler refuse one file declared by two paths, as a symbolic link makes it."""
+        return loader_identity(self._resolve, path) if path in self._declared else None
 
     def _within(self, path: str, text: str) -> str | None:
         """The *text* of the file at *path*, normalized as the document is, so that the lines the validator names are the
@@ -227,8 +233,10 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
         else:
             openings[index] = None, len(preamble)
             preamble += annex.document.preamble
-        sections.append(Section(level=top, title=attachment.title, identifier=attachment.id, condition=attachment.when,
-                                blocks=annex.document.preamble if headed else []))
+        # An attachment without an id (an Error) has one here that nothing can refer to: without any, the validator would
+        # make one of its title, and take it from a heading.
+        sections.append(Section(level=top, title=attachment.title, identifier=attachment.id or f"ld:{index}",
+                                condition=attachment.when, blocks=annex.document.preamble if headed else []))
         headed = headed or bool(annex.document.sections)
         firsts[index] = len(sections)
         # Its shallowest heading is right under the attachment, whatever level it was written at.

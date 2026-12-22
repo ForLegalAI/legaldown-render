@@ -97,7 +97,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--locale", help="formatting locale, e.g. en-US or cs-CZ (default: the style's, else the document language)")
     parser.add_argument("--attachments", action="store_true",
                         help="render the content of the document's LegalDown attachment files after it (§13.8), read from "
-                             "its own directory (standard input: the current one); without it, and for any other "
+                             "its own directory (standard input: --root, else the current one); without it, and for any other "
                              "attachment, the title and the file name are shown")
     parser.add_argument("--root", metavar="DIR",
                         help="the document root (§2.3): a file reference (an include, an attachment, amends, "
@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
                             filename="" if args.input == "-" else Path(args.input).name,
                             document_root=args.root, document_path=None if args.input == "-" else args.input,
                             untrusted=args.untrusted,
-                            resolve=file_loader("." if args.input == "-" else Path(args.input).parent)
+                            resolve=file_loader((args.root or ".") if args.input == "-" else Path(args.input).parent)
                             if args.attachments else None)
     try:
         result = render(source, options)
