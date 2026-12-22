@@ -570,6 +570,26 @@ def test_a_circle_through_many_titles_and_a_heading(titles: int) -> None:
     assert found(result, "render-title-limit" if titles > 8 else "render-designation-cycle")
 
 
+def test_what_is_cut_deep_inside_titles_reads_whole_elsewhere() -> None:
+    """A title, a term or a heading that has room on its own, first read where there is none left."""
+    chain = [(f"a{n}", f"A{n} {{{{attach: a{n + 1}}}}}", "x.pdf") for n in range(15)]
+    short = [("b0", "B0 {{attach: b1}}", "x.pdf"), ("b1", "B1 {{attach: b2}}", "x.pdf"), ("b2", "B2", "x.pdf")]
+    source = front(*chain, ("a15", "last {{term: t}}", "x.pdf"), *short)
+    result = render(source + '# One\n\n"Term {{attach: b0}}" {{def: t}}.\n\nSee {{term: t}}.\n', format="text")
+    assert "See Term B0 B1 B2." in result.output
+    source = front(*chain, ("a15", "last {{ref: h}}", "x.pdf"), *short)
+    result = render(source + "# K {{attach: a0}}\n\n# H {{attach: b0}} {#h}\n\nSee {{ref: h}}.\n", format="text",
+                    overrides=NONE)
+    assert "See H B0 B1 B2." in result.output
+    source = front(("x", "X {{term: t0}}", "x.pdf"), ("y", "Y {{term: q0}}", "y.pdf"))
+    terms = "".join(f'"T {{{{term: t{n + 1}}}}}" {{{{def: t{n}}}}}\n\n' for n in range(29)) + '"{{attach: y}}" {{def: t29}}\n\n'
+    terms += "".join(f'"Q{n} {{{{term: q{n + 1}}}}}" {{{{def: q{n}}}}}\n\n' for n in range(5)) + '"end" {{def: q5}}\n'
+    result = render(source + "# One\n\nSee {{attach: y}} and {{term: q0}}.\n\n" + terms, format="text")
+    assert "See Y Q0 Q1 Q2 Q3 Q4 end and Q0 Q1 Q2 Q3 Q4 end." in result.output
+    source = front(("a", "A {{term: t}}", "x.pdf")) + '# One\n\nSee {{term: t}}.\n\n"Term {{attach: a}}" {{def: t}}\n'
+    assert "See Term A Term a." in render(source, format="text").output
+
+
 def test_a_heading_with_the_id_of_its_attachment_keeps_it() -> None:
     result = made(front(("pricing", "Prices", "p.lgd")) + "# One\n\n{{ref: pricing}}\n",
                   {"p.lgd": "## Rates {#pricing}\n\n{{ref: pricing}}\n"})

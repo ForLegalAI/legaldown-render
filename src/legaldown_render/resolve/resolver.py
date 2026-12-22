@@ -354,8 +354,9 @@ class Resolver:
         self._titles_pending: dict[_Title, int] = {}
         self._titles_open = 0
         self._terms_below = 0
-        # Titles and headings that are being worked out are counted from the outermost: the count at each open heading, and
-        # the least at which what is read since was cut short, since that one was open (0: by a limit).
+        # Titles, terms and headings that are being worked out are counted from the outermost: the count at each open
+        # heading, and the least at which what is read since was cut short, since that one was open (0: by a limit on
+        # how many are). What a title reads is kept, for others to show, only if nothing outside it cut it (see _spare).
         self._opened = 0
         self._stack_opened: list[int] = []
         self._cut_at = _UNCUT
@@ -764,6 +765,7 @@ class Resolver:
         # reads depends on where it was asked for (see _while_open).
         around = set(self._terms_open)
         outer_cut, self._cut = self._cut, set()
+        cut_at, self._cut_at, before = self._cut_at, _UNCUT, self._title_nodes
         self._stack.append(index)
         self._opened += 1
         self._stack_opened.append(self._opened)
@@ -777,6 +779,7 @@ class Resolver:
             self._stack_opened.pop()
             self._opened -= 1
             cut, self._cut = self._cut, outer_cut | (self._cut & around)
+            self._cut_at = min(cut_at, self._cut_at)
         if len(text) > _MAX_DESIGNATION_TEXT and text != provisional:
             self._limit_hit(index)
             text = provisional
@@ -786,13 +789,17 @@ class Resolver:
             self._cycles.append(index)
             self._cut_at = 0  # so that no title that reads this is kept either
             return text
+        if self._titles_open and self._cut_at == 0 and self._spare(before):
+            return text  # nor is one cut for being inside so many titles: it has a turn of its own
         self._memo[index] = text
         return text
 
     def _limit_hit(self, index: int | None = None) -> None:
         """Note, while designations are worked out, that a limit was reached
         in section *index*, else in the one being read."""
-        self._limited, self._cut_at = True, 0
+        self._limited = True
+        if index is None:
+            self._cut_at = 0
         if self._limited_at is None:
             self._limited_at = index if index is not None else self._stack[-1] if self._stack else None
 
@@ -1513,11 +1520,9 @@ class Resolver:
                                        f"{_MAX_DESIGNATION_TEXT} characters.")
             if self._cut_at < self._opened:
                 cut_at = min(cut_at, self._cut_at)
-                if self._stage == _DESIGNATING or (self._cut_at == 0 and self._titles_open > 1):
-                    self._title_waste += self._title_nodes - before
-                    if self._title_waste < _MAX_TITLE_WORK:
-                        return text
-                    self._titles_short = True
+                inside = self._stage == _DESIGNATING or (self._cut_at == 0 and self._opened > 1)
+                if inside and self._spare(before):
+                    return text
             self._titles_kept[title] = text
         finally:
             if pending is None:
@@ -1529,6 +1534,15 @@ class Resolver:
             self._cut_at = cut_at
             self._terms_open, self._seen, self._cut, self._depends, self._terms_below = state
         return text
+
+    def _spare(self, before: int) -> bool:
+        """Whether a text need not be kept, though it is work done again if it is read elsewhere: what was done for it, since
+        there were *before*, is counted against :data:`_MAX_TITLE_WORK`."""
+        self._title_waste += self._title_nodes - before
+        if self._title_waste < _MAX_TITLE_WORK:
+            return True
+        self._titles_short = True
+        return False
 
     def _gather_titles(self, shown: Iterable[int]) -> None:
         """Work out the title of every part as a reference shows it, and those of the attachments *shown* as a link shows
@@ -1759,6 +1773,8 @@ class Resolver:
             # Terms that refer to each other this deeply or this often are
             # not resolved further: like a cut, the reference shows its label
             # or id, and nothing is kept.
+            if depth >= _MAX_TERM_DEPTH or too_nested:
+                self._cut_at = 0
             if self._stage == _DESIGNATING:
                 self._limit_hit()
             else:
@@ -1775,15 +1791,20 @@ class Resolver:
             self._nest_base = self._nest
         self._terms_open.append(definition_id)
         outer = self._seen, self._cut
+        cut_at, self._cut_at, before = self._cut_at, _UNCUT, self._title_nodes
+        self._opened += 1
         outer_depends, self._depends = self._depends, 0
         self._seen, self._cut = set(), set()
         try:
             text = work()
             seen, cut = frozenset(self._seen), frozenset(self._cut & around)
-            if len(cache.setdefault(key, [])) < _TERM_TEXTS_PER_TERM:
+            inside = self._titles_open and self._cut_at < self._opened
+            if not (inside and self._spare(before)) and len(cache.setdefault(key, [])) < _TERM_TEXTS_PER_TERM:
                 cache[key].append(_TermText(text, seen, cut, self._site()))
         finally:
             self._depends |= outer_depends
+            self._opened -= 1
+            self._cut_at = min(cut_at, self._cut_at)
             self._repeating -= repeat
             self._terms_open.pop()
             self._nest_base = outer_base
