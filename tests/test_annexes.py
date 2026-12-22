@@ -628,6 +628,34 @@ def test_no_field_for_a_title_stands_inside_it(titles: tuple[str, str], head: st
     assert parts(result.binary or b"")["word/document.xml"].count(b"REF ldatt_") == fields
 
 
+@pytest.mark.parametrize("file", [
+    "## Fees [under {{ref: k}}](https://e.com) {#h}\n\n## K {{attach: a}} {#k}\n",
+    "## Fees [under {{attach: a}}](javascript:x) {#h}\n",
+    "## Fees [under {{attach: a}}](https://e.com) {#h}\n",
+    "## Fees {{attach: a}} {#h}\n",
+])
+def test_no_bookmark_leads_back_into_itself(file: str) -> None:
+    result = made(front(("a", "Annex {{ref: h}}", "a.lgd")) + "# One\n\n{{attach: a}} {{ref: h}}\n", {"a.lgd": file}, "docx",
+                  overrides=NONE)
+    names, opened, inside = {}, set(), {}
+    for element in ET.fromstring(parts(result.binary or b"")["word/document.xml"]).iter():
+        if element.tag == f"{W}bookmarkStart":
+            names[element.get(f"{W}id")] = element.get(f"{W}name")
+            opened.add(element.get(f"{W}name"))
+        elif element.tag == f"{W}bookmarkEnd":
+            opened.discard(names[element.get(f"{W}id")])
+        elif element.tag == f"{W}instrText" and (element.text or "").split()[0] == "REF":
+            for name in opened:
+                inside.setdefault(name, set()).add((element.text or "").split()[1])
+    for name in inside:
+        reached, pending = set(), [name]
+        while pending:
+            new = inside.get(pending.pop(), set()) - reached
+            reached |= new
+            pending += new
+        assert name not in reached
+
+
 def test_a_heading_with_the_id_of_its_attachment_keeps_it() -> None:
     result = made(front(("pricing", "Prices", "p.lgd")) + "# One\n\n{{ref: pricing}}\n",
                   {"p.lgd": "## Rates {#pricing}\n\n{{ref: pricing}}\n"})
