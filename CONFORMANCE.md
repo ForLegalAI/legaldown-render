@@ -315,6 +315,9 @@ within the document's own directory) is part of the document:
 - Identifiers, terms and references are one set over all the files. A finding in an attachment names that file, by its
   path from the document, and its line there. Paths in it (images, links) are relative to it (§2.3) and are written in the
   output relative to the document.
+- With answers, a condition on a list item, or on a paragraph with an anchor, that stands in an attachment before its
+  first heading is not decided by the assembler. The render is refused (`render-not-processed`); a heading above it
+  makes it an ordinary one.
 - The title of an attachment reads the same as its heading, in a link to it and before a reference into it. A reference
   in the title says which part it leads to, unless that is the document or the attachment itself: "Prices under Annex B,
   1". Titles that refer into each other's attachments are a circle (`render-title-cycle`).

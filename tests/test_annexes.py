@@ -508,6 +508,26 @@ def test_a_file_the_validator_does_not_ask_for_is_an_error(path: str) -> None:
     assert "File: x.pdf" in render(front(("a", "A", "x.pdf")) + "# One\n", format="text", resolve=lambda name: "").output
 
 
+@pytest.mark.parametrize("text", ["- a {when=opt}\n- b {when=!opt}\n", "1. x\n   - deep {when=opt}\n", "x {#y when=opt}\n"])
+def test_a_condition_the_assembler_leaves_is_not_in_the_contract(text: str) -> None:
+    """Its files' openings are preambles to it: both alternatives would be in the contract."""
+    source = front(("a", "A", "a.lgd"), extra=QUESTION) + "# One\n"
+    answers = {"opt": False, "who": "W"}
+    with pytest.raises(RenderRefused) as refused:
+        made(source, {"a.lgd": text + "\n## P\n"}, answers=answers)
+    (error,) = [d for d in refused.value.diagnostics if d.level == "error"]
+    assert error.rule == "render-not-processed" and "when=" in error.message and error.file == "main.lgd"
+    assert "when" not in made(source, {"a.lgd": "## P\n\n" + text}, answers=answers).output
+    assert "Only if" in made(source, {"a.lgd": text + "\n## P\n"}).output
+
+
+def test_a_condition_the_assembler_decides_is_no_error() -> None:
+    source = front(("a", "A", "a.lgd"), extra=QUESTION) + "# One\n"
+    text = "Para A {when=opt}\n\nPara B {when=!opt}\n\n## P {when=opt}\n\n## Q {when=!opt}\n\n- i {when=opt}\n- j {#j}\n"
+    output = made(source, {"a.lgd": text}, answers={"opt": False, "who": "W"}).output
+    assert "Para B" in output and "Para A" not in output and "1. Q" in output and "Only if" not in output
+
+
 def test_a_document_that_attaches_itself_says_so() -> None:
     source = front(("a", "A", "main.lgd"), ("b", "B", "./main.lgd"), ("c", "C", "main.pdf")) + "# One\n"
     result = made(source, {"main.lgd": source})

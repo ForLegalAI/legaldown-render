@@ -236,6 +236,20 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
     return Annexes(placed, refused, body, diagnostics)
 
 
+def undecided(document: Document, annexes: Annexes) -> list[Diagnostic]:
+    """An Error for each attachment of an assembled *document* that still holds a condition. The assembler takes what
+    stands before a file's first heading for a preamble, where only a paragraph's own condition counts (§5.7), and leaves
+    the others as they are; under a heading of the document they are conditions, and what the answers exclude would be
+    in the contract."""
+    return [Diagnostic(rule="render-not-processed", level="error", file=document.filename,
+                       line=key_line(document, "attachments", index, "file"),
+                       message=f"{shown(document.metadata.attachments[index], annex.path)} is not assembled: "
+                               f"'{printable(left.source)}' stands before its first heading, where the answers do not "
+                               "decide it. Put a heading above it.")
+            for index, annex in sorted(annexes.drawn.items())
+            if (left := next((marker for marker in annex.markers if marker.condition), None)) is not None]
+
+
 def _combine(document: Document, result: ValidationResult, drawn: dict[int, Annex], reader: AnnexReader
              ) -> tuple[dict[int, Annex], tuple[str, ...]]:
     """*drawn* with the identifiers, markers and numbers of each annex, and the identifiers of the document's own

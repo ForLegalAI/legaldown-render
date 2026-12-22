@@ -21,7 +21,7 @@ from typing import Any
 import yaml
 from legaldown import AssemblyError, Diagnostic, Document, LoadFile, ValidationResult, parse, parse_template, validate
 
-from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes, shown
+from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes, shown, undecided
 from .build import build_tree, normalize_source
 from .diagnostics import by_line, key_line, repeats
 from .errors import DocumentError, OptionsError, RenderRefused, StyleError
@@ -196,6 +196,9 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     else:
         annexes = read_annexes(document, result, reader)
         diagnostics = assembled + reader.own(result.diagnostics) + annexes.diagnostics
+        if options.answers is not None and (left := undecided(document, annexes)):
+            raise RenderRefused([*diagnostics, *left], "Assembly refused: an attachment holds conditions that the answers "
+                                                       "do not decide.")
     if options.strict and any(d.level == "error" for d in diagnostics):
         raise RenderRefused(diagnostics)
 
