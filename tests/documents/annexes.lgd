@@ -1,0 +1,45 @@
+---
+legaldown: "0.2"
+title: Hosting Agreement
+document_type: contract
+language: en
+questions:
+  backup:
+    type: boolean
+    prompt: Does the Provider keep backups?
+attachments:
+  - id: pricing
+    title: "Schedule 1: Pricing"
+    file: schedules/pricing.lgd
+  - id: daily
+    title: "Schedule 2: Daily Backup"
+    file: schedules/daily.lgd
+    when: backup
+  - id: none
+    title: "Schedule 2: No Backup"
+    file: schedules/none.lgd
+    when: "!backup"
+  - id: brochure
+    title: "Schedule 3: Brochure"
+    file: schedules/brochure.pdf
+---
+
+This Hosting Agreement (the "Agreement" {{def: agreement}}) is between the Provider and the Client.
+
+# Services {#services}
+
+The "Services" {{def: services}} are priced in {{attach: pricing}}, at the rates in {{ref: rates}} less the
+discount in {{ref: volume}}. The {{term: base-fee}} is due monthly. {{ref: basis}} and {{ref: currency}} apply.
+
+- hosting {#hosting}
+- support, see {{attach: brochure}}
+
+## Backup {#backup-clause}
+
+Backups are kept as {{ref: backup-window}} says. {when=backup}
+
+No backups are kept: {{ref: no-backup}}. {when=!backup}
+
+# Term {#term}
+
+This Agreement lasts two years.

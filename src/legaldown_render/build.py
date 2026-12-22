@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from itertools import count
@@ -59,6 +59,7 @@ from markdown_it import MarkdownIt
 from markdown_it.common.utils import normalizeReference, unescapeAll
 from markdown_it.tree import SyntaxTreeNode
 
+from .diagnostics import FileLine
 from .errors import DocumentError, InternalError
 from .tree import (
     Block,
@@ -183,10 +184,13 @@ class _DefinitionSpan:
 
 
 class _Builder:
-    def __init__(self, document: Document, result: ValidationResult) -> None:
+    def __init__(self, document: Document, markers: Iterable[PlacedMarker], identifiers: Sequence[str],
+                 language: str, file: str = "") -> None:
         self.document = document
-        self.result = result
-        self.language = document.metadata.language or "en"
+        self.identifiers = identifiers
+        self.language = language or "en"
+        # The file every line is of, when it is not the document's own (``FileLine``).
+        self.file = file
         # Inline parsing only: block structure is the validator's.
         self.md = MarkdownIt("commonmark", {"html": True})
         # markdown-it would leave ``[x](javascript:...)`` as literal text and
@@ -203,7 +207,7 @@ class _Builder:
         # The markers the validator placed, by (section index or None for
         # the preamble, block index).
         self.placed: dict[tuple[int | None, int], list[PlacedMarker]] = {}
-        for marker in result.index.placed_markers:
+        for marker in markers:
             self.placed.setdefault((marker.section, marker.block), []).append(marker)
         # Each text is lexed once in a render.
         self.lex = cache(lex)
@@ -455,13 +459,16 @@ class _Builder:
 
     # -- lines (§16.9) --------------------------------------------------------
 
+    def _line(self, line: int) -> int:
+        return FileLine(line, self.file) if self.file else line
+
     def _block_line(self, section: int | None, index: int) -> int | None:
         """The first line of top-level block *index* of the preamble (*section*
         None) or of a section: what ``Document.line_of`` gives."""
         if self.layout is None:
             return None
         spans = self.layout.preamble if section is None else self.layout.sections[section].blocks
-        return spans[index].start
+        return self._line(spans[index].start)
 
     def _item_lines(self, section: int | None, index: int) -> list[int] | None:
         """The marker lines of the items of top-level list *index*, nested items
@@ -472,7 +479,7 @@ class _Builder:
 
         def walk(items: Iterable[Any]) -> Iterator[int]:
             for item in items:
-                yield item.start
+                yield self._line(item.start)
                 for inner in item.blocks:
                     yield from walk(inner.items)
 
@@ -570,28 +577,21 @@ class _Builder:
 
     # -- document -------------------------------------------------------------
 
-    def tree(self) -> RenderTree:
-        document = self.document
-        sections = tuple(
+    def sections(self) -> tuple[Section, ...]:
+        return tuple(
             Section(
                 level=section.level,
                 title=self.text(section.title),
-                identifier=self.result.index.sections[index].identifier,
+                identifier=self.identifiers[index],
                 condition=section.condition,
                 blocks=self.blocks(section.blocks, index),
-                line=None if self.layout is None else self.layout.sections[index].heading.start,
+                line=None if self.layout is None else self._line(self.layout.sections[index].heading.start),
             )
-            for index, section in enumerate(document.sections)
+            for index, section in enumerate(self.document.sections)
         )
-        metadata = document.metadata
-        return RenderTree(
-            title=plain_inlines(metadata.title),
-            subtitle=plain_inlines(metadata.subtitle),
-            language=self.language,
-            preamble=self.blocks(document.preamble, None),
-            sections=sections,
-            is_template=self.result.index.is_template,
-        )
+
+    def preamble(self) -> tuple[Block, ...]:
+        return self.blocks(self.document.preamble, None)
 
 
 def _references(md: MarkdownIt, definitions: dict[str, LinkDefinition]) -> dict[str, dict[str, str]]:
@@ -687,9 +687,30 @@ def _merge_text(inlines: list[Inline]) -> tuple[Inline, ...]:
     return tuple(merged)
 
 
-def build_tree(document: Document, result: ValidationResult) -> RenderTree:
-    """The render tree for *document*."""
-    return _Builder(document, result).tree()
+def build_tree(document: Document, result: ValidationResult, identifiers: Sequence[str] | None = None) -> RenderTree:
+    """The render tree for *document*, its sections with *identifiers* where they are not those of *result* (an
+    annex may change them, §5.5)."""
+    metadata = document.metadata
+    if identifiers is None:
+        identifiers = [section.identifier for section in result.index.sections]
+    builder = _Builder(document, result.index.placed_markers, identifiers, metadata.language)
+    sections = builder.sections()
+    return RenderTree(
+        title=plain_inlines(metadata.title),
+        subtitle=plain_inlines(metadata.subtitle),
+        language=builder.language,
+        preamble=builder.preamble(),
+        sections=sections,
+        is_template=result.index.is_template,
+    )
+
+
+def build_annex(document: Document, markers: Iterable[PlacedMarker], identifiers: Sequence[str], *, language: str,
+                file: str) -> tuple[tuple[Block, ...], tuple[Section, ...]]:
+    """The preamble and the sections of an attachment file, *document*, whose path is *file*: built as a document's own
+    are, with the file's own link definitions and lines, in the *language* of the document it belongs to (§12.4)."""
+    builder = _Builder(document, markers, identifiers, language, file)
+    return builder.preamble(), builder.sections()
 
 
 def plain_inlines(text: str) -> tuple[Inline, ...]:

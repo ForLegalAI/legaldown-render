@@ -14,6 +14,7 @@ later change that does not reverse a decision is appended to its Consequences as
 | [0006](0006-styles-and-options.md) | Style templates are data; render options are separate | Accepted |
 | [0007](0007-one-parser-validator-model.md) | One parser: build from the validator's document model; markdown-it-py for inline text only | Accepted (supersedes part of 0002) |
 | [0008](0008-docx-word-native.md) | DOCX with Word-native numbering and fields, written as OOXML directly | Accepted (supersedes the DOCX part of 0004) |
+| [0009](0009-attachments-through-a-reader.md) | LegalDown attachments: read through the caller's function, resolved with the document | Accepted |
 
 ## Template
 

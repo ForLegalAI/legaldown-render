@@ -105,9 +105,10 @@ def test_a_comment_only_item_with_a_marker_is_kept() -> None:
     result = validate(document)
     marker = PlacedMarker(section=0, block=0, fragment=0, offset=0, source="<!-- c -->",
                           identifier="x", condition="", item=0)
-    out = _Builder(document, result).list(document.sections[0].blocks[0], [marker])
+    builder = _Builder(document, result.index.placed_markers, ["a"], "en")
+    out = builder.list(document.sections[0].blocks[0], [marker])
     assert out is not None and [item.anchor_id for item in out.items] == ["x", ""]
-    plain = _Builder(document, result).list(document.sections[0].blocks[0], [])
+    plain = builder.list(document.sections[0].blocks[0], [])
     assert plain is not None and len(plain.items) == 1
 
 

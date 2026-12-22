@@ -36,7 +36,7 @@ dataclasses. The docstrings in [`tree.py`](../src/legaldown_render/tree.py) desc
 | Part | Names |
 |---|---|
 | The document | `RenderTree`, with `NumberingFormats` (and its `LevelFormat`s), `ContentsEntry`, `SideInfo`/`PartyInfo`, `AttachmentPart`, `SignatureParty` |
-| Sections | `Section`, in `RenderTree.sections`: kept flat, in document order (`level` gives the hierarchy). It is not a `Block`; its `blocks` are |
+| Sections | `Section`, in `RenderTree.sections`: kept flat, in document order (`level` gives the hierarchy). It is not a `Block`; its `blocks` are. An `AttachmentPart` whose file was read has its own `preamble` and `sections` (levels from 1 again, `unit` and `anchor` unique in the whole tree), and an empty `file` |
 | Blocks (`Block`) | `Paragraph`, `List`/`ListItem` (`ListFamily`), `Quote`, `DraftingNote`, `CodeBlock`, `Table`, `Rule` |
 | Inlines (`ResolvedInline`) | `Text`, `SoftBreak`, `HardBreak`, `Emphasis`, `Strong`, `Code`, `Link`, `Image`, `CrossRef`, `TermRef`, `DefinedTerm`, `Value`, `Blank`, `Choice`, `FailureMarker` |
 | Helpers | `assert_resolved`, `is_resolved`, `iter_inlines`, `iter_tree_inlines`, `plain_text`, `has_visible_content`, `tree_anchors` |
@@ -49,7 +49,8 @@ What a writer draws, and where it comes from:
   `RenderTree.formats`, the formats the resolver used.
 - **Anchors and links.** `anchor` on sections, items, paragraphs, defined terms and attachments,
   and `RenderTree.attachments_anchor`. A `CrossRef.target` or a `TermRef.target` is an anchor of
-  the same tree (without `#`). `Value.href` is `"#"` and an anchor for `{{attach:}}`, else a URL or
+  the same tree (without `#`). `CrossRef.before` and `.after` are the parts of its `text` that name the
+  attachment it points into ("Schedule 1, "), and `.reference` the rest. `Value.href` is `"#"` and an anchor for `{{attach:}}`, else a URL or
   file path. A `Link.href` is as the author wrote it, so it may be an in-document `#anchor` too.
   Anchors can contain `:` (`def:fee`, `ld:attachments`). `tree_anchors()` gives every anchor of the tree, so a
   writer can tell an authored `#…` link to one of them from a link to something else.

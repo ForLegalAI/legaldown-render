@@ -35,6 +35,9 @@ continental one without editing the text (§13.7).
 marked, every `{{choose:}}` phrase is shown, drafting notes are styled, and placeholders render as
 blanks. With an answers set, the template is assembled and the finished document rendered (§15.8).
 
+📎 **Includes the schedules.** LegalDown attachment files are rendered after the body, numbered on their
+own or continuing, with references across the files such as "Schedule 1: Pricing, 2.1" (§13.8).
+
 🚩 **Never hides a problem.** Anything unresolved renders as a visible marker, such as
 `[BROKEN REF: id]`, and is reported with the specification's stable rule id. Nothing is dropped
 silently (§17.5).
@@ -61,6 +64,7 @@ legaldown-render contract.lgd -o contract.docx                  # a Word documen
 legaldown-render contract.lgd --style continental --locale cs-CZ -o smlouva.html   # Czech dates, money, durations
 legaldown-render contract.lgd --set numbering.scheme=legal-outline --set enumeration.enabled=false
 legaldown-render contract.lgd --set contents.enabled=true --set contents.depth=3   # table of contents
+legaldown-render contract.lgd --attachments -o contract.docx    # with the content of its LegalDown attachment files
 legaldown-render contract.lgd --strict                          # refuse if the document has errors
 legaldown-render contract.lgd --root . --strict                 # file references may not leave this directory
 legaldown-render upload.lgd --untrusted --root uploads/ --style continental   # a document you did not write
@@ -74,10 +78,14 @@ legaldown-render --print-style --style continental              # every setting,
 `--root DIR` sets the document root (§2.3): a file reference that leaves it (an `{{include:}}`
 path, an attachment's, `amends`, `supersedes`, a translation's, an image's) is the Error
 `path-outside-root`, and the file is not used. Paths that are not relative (a URI scheme, an absolute
-path, a Windows drive) are the Error `path-not-relative` with or without a root. Nothing is ever
-read or fetched, and the check is lexical, so symbolic links are not followed. The document must be
+path, a Windows drive) are the Error `path-not-relative` with or without a root. None of these files is ever
+read or fetched, but for the LegalDown attachments with `--attachments`, and the check is lexical, so symbolic links are not followed. The document must be
 inside DIR (exit 2 otherwise); standard input counts as at DIR itself. Set a root when you render documents
 you do not control: without one, `../` is allowed (§2.3 defines no default).
+
+`--attachments` reads the document's LegalDown attachment files (`attachments[].file`, `.lgd`) from its own directory and
+renders them after the body. Without it, and for any other attachment, the title and the file name are shown. Whether
+their sections are numbered from 1 or go on from the body is the style's (`attachments.numbering`).
 
 `--locale` sets how dates, money, and durations are formatted. The words the renderer generates
 (such as "Represented by" or "Signatures") follow the document's `language` (§13.7), whatever the locale.
@@ -132,6 +140,11 @@ cannot be assembled with its answers (`RenderRefused`) do. All of them are `Rend
 boundaries (`multiprocessing`, `concurrent.futures`) intact. `overrides=` takes dotted settings and
 may not contain `version` or `extends`, so `overrides=legaldown_render.style.style_to_dict(style)` must drop those two keys.
 
+`resolve=` renders the content of LegalDown attachment files. It is a function that returns the text of a file, given its
+path relative to the document, or None when there is none; it is asked only for the attachments the document declares
+within its own directory. `legaldown.file_loader("contracts")` is one for files on disk, and a service passes its own:
+`render(text, resolve=texts_by_path.get)`. A finding in an attachment has that path as its `file`.
+
 `result.tree` is the resolved render tree: every label, designation, anchor, reference text,
 formatted value and failure marker, as the built-in writers draw them. Its node types are public in
 `legaldown_render.tree` (`RenderTree` also in `legaldown_render`), for a host that writes its own
@@ -174,7 +187,7 @@ cached result of a field, so the document reads right before any field is update
 ([ADR 0008](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/decisions/0008-docx-word-native.md)).
 
 **What is written.** The same document the HTML shows, in the same order: the title block (header rows and parties),
-the table of contents, the sections, the attachments (a heading and a titled placeholder each) and the signature blocks.
+the table of contents, the sections, the attachments (a heading, and each one's title with its content or a placeholder) and the signature blocks.
 Paragraphs, lists, quotes, drafting notes and the template view's condition labels, code, tables with a repeated header
 row, rules, links, defined terms, blanks and choices have Word styles generated from the style template, so a change to
 a style in Word applies everywhere. The page size, margins, fonts and colours are the style's, and the file carries the

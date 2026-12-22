@@ -33,6 +33,7 @@ from ..tree import (
     Quote,
     RenderTree,
     Rule,
+    Section,
     SignatureParty,
     SoftBreak,
     Strong,
@@ -135,13 +136,7 @@ class TextWriter:
                     line += f" [{entry.condition_label}]"
                 lines.append(line)
             chunks.append("\n".join(lines))
-        chunks += [self.block(block) for block in tree.preamble]
-        for section in tree.sections:
-            heading = " ".join(filter(None, (section.label, inline_text(section.title))))
-            chunks.append(heading)
-            if section.condition_label:
-                chunks.append(f"[{section.condition_label}]")
-            chunks += [self.block(block) for block in section.blocks]
+        chunks += self.content(tree.preamble, tree.sections)
         if tree.attachments:
             if self.attachment_separator != "none":
                 chunks.append("---")
@@ -155,10 +150,22 @@ class TextWriter:
                 if attachment.file:
                     lines.append(attachment.file)
                 chunks.append("\n".join(lines))
+                chunks += self.content(attachment.preamble, attachment.sections)
         if tree.signatures:
             chunks.append("---")
             chunks += [self.signature(signature, tree.signature_labels, tree.colon) for signature in tree.signatures]
         return "\n\n".join(chunk for chunk in chunks if chunk) + "\n"
+
+    def content(self, preamble: tuple[Block, ...], sections: tuple[Section, ...]) -> list[str]:
+        """The blocks and the sections of the body, or of an attachment."""
+        chunks = [self.block(block) for block in preamble]
+        for section in sections:
+            heading = " ".join(filter(None, (section.label, inline_text(section.title))))
+            chunks.append(heading)
+            if section.condition_label:
+                chunks.append(f"[{section.condition_label}]")
+            chunks += [self.block(block) for block in section.blocks]
+        return chunks
 
     def block(self, block: Block) -> str:
         match block:

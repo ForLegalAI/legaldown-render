@@ -1,0 +1,7 @@
+## Daily Backup {#backup-window}
+
+A copy is made every night. The {{term: base-fee}} covers it ({{ref: rates}}).
+
+## Restoring
+
+Data is restored on request, under {{ref: backup-window}} and {{ref: backup-clause}}.

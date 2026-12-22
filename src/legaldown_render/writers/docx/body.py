@@ -30,6 +30,7 @@ from ...errors import InternalError
 from ...resolve.docx_plan import AltNumber, DocxPlan, UnitPlan
 from ...style.docx import MIN_PARAGRAPH_TWIPS, PageGeometry
 from ...tree import (
+    AttachmentPart,
     Block,
     CodeBlock,
     DraftingNote,
@@ -61,6 +62,7 @@ from .styles import (
     TABLE_GRID,
     TABLE_TEXT,
     TITLE,
+    annex_heading_style,
     container_bar,
     heading_style,
 )
@@ -176,7 +178,7 @@ class BodyWriter:
         content += self.blocks(tree.preamble, Context())
         for section in tree.sections:
             content += self.section(section)
-        content += self.matter.attachments()
+        content += self.matter.attachments(self.annex)
         content += self.matter.signatures()
         content = self._apart(content)
         if content and content[-1].tag.endswith("}tbl"):
@@ -194,15 +196,27 @@ class BodyWriter:
             out.append(element)
         return out
 
-    def section(self, section: Section) -> list[ET.Element]:
+    def annex(self, attachment: AttachmentPart, level: int) -> list[ET.Element]:
+        """The content of *attachment*, whose title the table of contents lists at *level*. Its headings have styles of
+        their own (:func:`~.styles.annex_heading_style`), which Word's table of contents lists by outline level alone,
+        under the title."""
+        content = self.blocks(attachment.preamble, Context())
+        for section in attachment.sections:
+            content += self.section(section, under=level)
+        return content
+
+    def section(self, section: Section, under: int | None = None) -> list[ET.Element]:
         """The heading paragraph of *section* (``heading N``: the resolver has clamped the level to
         1-5) and its blocks. The condition label (§15.8) is a run inside the heading, after the title,
-        so that Word's table of contents keeps it."""
+        so that Word's table of contents keeps it. *under* is the level of the title of the attachment the
+        section is in (:meth:`annex`)."""
         level = min(max(section.level, 1), 5)
         unit = self.plan.units.get(section.unit or "")
         title = self.inlines.title_runs(section.title, unit.literal_refs if unit is not None else ())
-        heading = self._unit(section.unit, title, style=heading_style(level),
-                             context=Context(), conditions=(section.condition_label,), after=True)
+        heading = self._unit(section.unit, title,
+                             style=heading_style(level) if under is None else annex_heading_style(level),
+                             context=Context(), conditions=(section.condition_label,), after=True,
+                             extra=() if under is None else (self.matter.annex_outline(under + level),))
         return [heading, *self.blocks(section.blocks, Context())]
 
     # -- blocks ---------------------------------------------------------------------------
@@ -301,13 +315,14 @@ class BodyWriter:
         return self._left(context.left if indent is None else indent[0] + context.extra)
 
     def _unit(self, unit_id: str | None, content: Sequence[ET.Element], *, style: str | None, context: Context,
-              conditions: Sequence[str | None], after: bool = False) -> ET.Element:
+              conditions: Sequence[str | None], after: bool = False,
+              extra: Sequence[ET.Element | None] = ()) -> ET.Element:
         """The paragraph of the unit *unit_id* (None, or a unit the plan does not know, has no numbering) with
         *content*, the title or first paragraph's runs. The condition labels lead the paragraph, or follow the
         content with *after* (a heading); the unit's bookmarks wrap the content alone, or, where the plan says they are
-        collapsed, stand as points at the start of the paragraph."""
+        collapsed, stand as points at the start of the paragraph. *extra* are further paragraph properties."""
         unit = self.plan.units.get(unit_id) if unit_id else None
-        props: list[ET.Element | None] = []
+        props: list[ET.Element | None] = [*extra]
         number: list[ET.Element] = []
         names: list[str] = []
         points: list[str] = []

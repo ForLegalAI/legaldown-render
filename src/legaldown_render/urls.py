@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 #: The schemes a link may use: the web, mail and phone, file transfer, and a
 #: few that name a thing rather than start a program. Nothing else is a link:
@@ -141,6 +141,16 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
         elif part.rstrip(" ") not in ("", "."):
             depth += 1
     return None
+
+
+def rebased(url: str, directory: str) -> str:
+    """*url*, an image's source or a link in a file of *directory* (relative to the document's; "" for the document's
+    own), as the document it is shown in must write it: a relative path is put under *directory*. A URL with a scheme, an
+    absolute path, a ``#`` link and a query stay as they are, and so does everything where *directory* is empty."""
+    read = _as_read(url)
+    if not directory or not read or _SCHEME_RE.match(read) or read[0] in "/\\#?":
+        return url
+    return f"{quote(directory)}/{read}"
 
 
 def is_relative_path(path: str) -> bool:

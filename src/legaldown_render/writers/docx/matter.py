@@ -24,7 +24,7 @@ and what the tree says is what is written.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from ...errors import InternalError
@@ -249,8 +249,18 @@ class MatterWriter:
 
     # -- attachments ----------------------------------------------------------------------
 
-    def attachments(self) -> list[ET.Element]:
-        """The attachments heading and each attachment's title, condition label and file (§13.8)."""
+    def annex_outline(self, level: int) -> ET.Element | None:
+        """The outline level of a heading in an attachment that the contents would list at *level*: Word's table of
+        contents then lists it as the tree's does, down to the depth of the style and not at all where the contents
+        leaves the attachments out (:meth:`_outline`)."""
+        if not self.tree.contents:
+            return None
+        listed = any(entry.unit is None for entry in self.tree.contents)
+        return val("outlineLvl", min(level - 1, 9) if listed else 9)
+
+    def attachments(self, annex: Callable[[AttachmentPart, int], list[ET.Element]]) -> list[ET.Element]:
+        """The attachments heading and each attachment's title, condition label and file (§13.8), and what *annex*
+        writes of its content under a title at the level it is given."""
         tree = self.tree
         if not tree.attachments:
             return []
@@ -273,6 +283,7 @@ class MatterWriter:
         for attachment in tree.attachments:
             content += self._attachment(attachment, level, toc.pop(0) if toc else None, page_break=breaking,
                                         rule=separator == "rule")
+            content += annex(attachment, level)
             breaking = separator == "page-break"
         return content
 

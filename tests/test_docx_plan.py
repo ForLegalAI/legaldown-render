@@ -121,10 +121,12 @@ def _blocks(blocks: tuple) -> Iterator[Section | ListItem | Paragraph]:
 
 
 def units(tree: RenderTree) -> list[Section | ListItem | Paragraph]:
-    found = list(_blocks(tree.preamble))
-    for section in tree.sections:
-        found.append(section)
-        found.extend(_blocks(section.blocks))
+    found: list[Section | ListItem | Paragraph] = []
+    for part in (tree, *tree.attachments):
+        found.extend(_blocks(part.preamble))
+        for section in part.sections:
+            found.append(section)
+            found.extend(_blocks(section.blocks))
     return found
 
 
@@ -141,9 +143,10 @@ def lists(tree: RenderTree) -> list[List]:
                 case Quote(blocks=inner) | DraftingNote(blocks=inner):
                     walk(inner)
 
-    walk(tree.preamble)
-    for section in tree.sections:
-        walk(section.blocks)
+    for part in (tree, *tree.attachments):
+        walk(part.preamble)
+        for section in part.sections:
+            walk(section.blocks)
     return found
 
 
@@ -1426,11 +1429,12 @@ def numbered(tree: RenderTree) -> Iterator[tuple[Section | ListItem | Paragraph,
                 case Quote(blocks=inner) | DraftingNote(blocks=inner):
                     yield from blocks(inner)
 
-    yield from blocks(tree.preamble)
-    for section in tree.sections:
-        if section.number is not None:
-            yield section, formats.headings[section.level - 1].counter
-        yield from blocks(section.blocks)
+    for part in (tree, *tree.attachments):
+        yield from blocks(part.preamble)
+        for section in part.sections:
+            if section.number is not None:
+                yield section, formats.headings[section.level - 1].counter
+            yield from blocks(section.blocks)
 
 
 @functools.cache
@@ -1493,6 +1497,8 @@ def assert_planned_as_resolved(result, plan, diagnostics) -> None:  # noqa: ANN0
         if mine.num_id:
             first.setdefault(mine.num_id, unit.unit)
     for num in plan.nums:
+        if num.id == plan.heading_num_id and not tree.sections:
+            continue  # what the styles of the body's headings are linked to, in a document that has none
         assert num.id in first, f"num {num.id} is never used"
         if num.start_overrides:
             assert plan.units[first[num.id]].ilvl == num.start_overrides[0][0]

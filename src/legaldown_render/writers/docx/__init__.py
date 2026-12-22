@@ -94,7 +94,8 @@ class DocxWriter:
         package.add("docProps/app.xml", pkg.CT_EXTENDED_PROPERTIES, build_app(self.generator))
         package.add("word/document.xml", pkg.CT_DOCUMENT, serialize(document), rels)
         package.add("word/styles.xml", pkg.CT_STYLES, build_styles(self.style, settings, language,
-                                                                   heading_num_id=plan.heading_num_id))
+                                                                   heading_num_id=plan.heading_num_id,
+                                                                   annexes=any(a.sections for a in tree.attachments)))
         package.add("word/numbering.xml", pkg.CT_NUMBERING, numbering_part(plan))
         package.add("word/settings.xml", pkg.CT_SETTINGS,
                     build_settings(update_fields=settings.update_fields_on_open))

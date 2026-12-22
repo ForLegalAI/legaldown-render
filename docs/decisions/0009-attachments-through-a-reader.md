@@ -1,0 +1,62 @@
+# 0009. LegalDown attachments: read through the caller's function, resolved with the document
+
+- Status: Accepted. Adds the first part of the Full level (§17.4) to a Rendering-level renderer
+- Date: 2026-12-22
+
+## Context
+
+A contract's schedules are LegalDown files of their own (§12.4). Up to 0.9 each was a placeholder with
+its title, so a contract could not be printed or sent as one document. Four questions had to be
+answered:
+
+- **Who reads the files.** The renderer has read nothing but the document since 0.1, which is what
+  makes it safe to run on documents of others.
+- **What is one document.** Identifiers are unique over the document and its attachments (§12.4), and
+  an automatic one yields to any other, in any file (§5.5). The validator checks this over the files
+  together, but its index lists the sections of the document alone.
+- **Numbers.** The specification leaves it to the style whether an attachment's sections start again at 1
+  or go on from the body (§13.8), and says that a reference across the boundary names the attachment
+  (§13.3).
+- **Word.** Its table of contents lists the styles `heading 1` to `heading N` by their number, so an
+  attachment's headings in those styles would be listed among the articles.
+
+## Decision
+
+1. **The caller reads.** `RenderOptions.resolve` is a function from a path to a text, the validator's own
+   `LoadFile`. The renderer opens no file; without the function its output is what it was. The CLI
+   passes `legaldown.file_loader` for the document's directory, and only with `--attachments`.
+2. **It is asked for declared LegalDown attachments only, each once.** The validator and the assembler
+   would also ask for includes and the amended document. The renderer does not process those (§17.5), so
+   a reference that is valid only with them must stay broken in the findings as in the output.
+   What the validator takes for an attachment file decides: a file outside the document's
+   directory (`../x.lgd`) is not one, and stays a placeholder.
+3. **A file that was asked for is shown or says why not.** One that does not exist, is not an
+   attachment file (frontmatter, a level 1 heading), cannot be parsed, or is past the limit on their
+   total size shows `[NOT PROCESSED: attachment path]` with a finding, also under
+   `attachments.render: omit`, which is about files that are not LegalDown.
+4. **Identifiers and markers come from a combined document**, built from the parsed files with the
+   validator's public API and used for nothing else (`annexes.py`). Findings come from the one
+   validation of the document, which names each one's file and line. The rules for identifiers
+   are not written a second time. A test compares the result with what the validator reports about the
+   same files.
+5. **Each file is a part with numbers of its own** in the one resolver. `attachments.numbering` says
+   whether an attachment restarts (the default) or continues; attachments of which only one can be
+   present go on from the same number. In restart mode a reference into another part is written by
+   `references.scoped` (`{scope}, {reference}`): "Schedule 1: Pricing, 2.1".
+6. **In Word, an attachment's headings have styles of their own**, `Attachment Heading 1` to `5`, listed
+   in the contents by their outline level under the attachment's title. They are numbered by the
+   headings' list in a num of their own, so what is numbered from a section's number (list items,
+   paragraphs) works as in the body.
+
+## Consequences
+
+- A contract and its schedules are one document in every format, with live references across them.
+- A service gives the function the texts it holds (a database, a commit), and decides itself what a path
+  may name. The renderer asks for nothing the document does not declare.
+- The render tree gains `AttachmentPart.preamble` and `.sections`, and `CrossRef.before` and `.after`. A
+  writer that ignores them shows the attachment's title without its content.
+- The validator reads the files twice over (once more for the combined document). Were it to list the
+  sections and markers of attachments in its index, `annexes.py` would shrink to the reader.
+- The validator still reports `ldv-check-skipped` for attachments, whose message names the check for a
+  missing file; the renderer makes that one (`attachment-file-missing`).
+- Includes, amendments and bilingual sets stay as they are.

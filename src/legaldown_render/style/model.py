@@ -97,6 +97,12 @@ class References:
     #: ``{designation}`` is the target's number ("4.2", "4.2(b)"), or its
     #: heading text under the ``none`` scheme.
     format: str = "{designation}"
+    #: How a reference reads whose target is in another file than the
+    #: reference, where each attachment is numbered on its own
+    #: (``attachments.numbering: restart``): ``{scope}`` is the title of the
+    #: attachment the target is in, or of the document, and ``{reference}`` the
+    #: reference as ``format`` writes it.
+    scoped: str = "{scope}, {reference}"
 
 
 TextStyle = Literal["bold", "italic", "underline", "small-caps", "plain"]
@@ -150,10 +156,15 @@ class TitleBlock:
 
 @dataclass(frozen=True, slots=True)
 class Attachments:
-    """Attachments rendered after the body (§13.8). At the Rendering level
-    their files are not read, so each renders as a titled placeholder."""
+    """Attachments rendered after the body (§13.8). An attachment whose file is
+    not read renders as a titled placeholder."""
 
+    #: What is done with an attachment whose file is not read; the content of
+    #: one that is read is always shown.
     render: Literal["placeholder", "omit"] = "placeholder"
+    #: The numbers of a LegalDown attachment's sections: from 1 in each, or on
+    #: from those before it.
+    numbering: Literal["restart", "continue"] = "restart"
     separator: Literal["page-break", "rule", "none"] = "page-break"
 
 
@@ -164,7 +175,8 @@ class Contents:
     enabled: bool = False
     #: The deepest heading level listed.
     depth: Literal[1, 2, 3, 4, 5] = 2
-    #: List the attachment placeholders after the sections.
+    #: List the attachments after the sections, and the sections of each as
+    #: far as ``depth`` goes below its title.
     attachments: bool = True
 
 
@@ -530,6 +542,10 @@ PAGE_TEXT = TemplateFields(frozenset({"page", "pages", "title", "version", "date
 REFERENCE_FORMAT = TemplateFields(
     frozenset({"designation"}), frozenset({"designation"}), "every reference would read the same (§13.3)"
 )
+SCOPED_REFERENCE = TemplateFields(
+    frozenset({"scope", "reference"}), frozenset({"scope", "reference"}),
+    "a reference into another file must say which file and where in it (§13.3)"
+)
 #: Labels are plain words, except for the two that carry a value.
 LABEL_FIELDS: dict[str, TemplateFields] = {
     "condition": TemplateFields(
@@ -601,6 +617,7 @@ def template_settings(style: Style) -> Iterator[tuple[str, str, TemplateFields]]
     yield ("paragraphs.format.ref", style.paragraphs.format.ref,
            ITEM_REF if style.paragraphs.numbered else _unused(ITEM_REF))
     yield "references.format", style.references.format, REFERENCE_FORMAT
+    yield "references.scoped", style.references.scoped, SCOPED_REFERENCE
     for part in ("header", "footer"):
         for side in ("left", "center", "right"):
             yield f"page.{part}.{side}", getattr(getattr(style.page, part), side), PAGE_TEXT

@@ -19,8 +19,9 @@ from pathlib import Path, PurePath
 from typing import Any
 
 import yaml
-from legaldown import AssemblyError, Diagnostic, Document, ValidationResult, parse, parse_template, validate
+from legaldown import AssemblyError, Diagnostic, Document, LoadFile, ValidationResult, parse, parse_template, validate
 
+from .annexes import Annexes, AnnexReader, annex_path, read_annexes
 from .build import build_tree, normalize_source
 from .diagnostics import by_line, key_line, repeats
 from .errors import DocumentError, OptionsError, RenderRefused, StyleError
@@ -88,6 +89,17 @@ class RenderOptions:
     #: and it names the file of the diagnostics when ``filename`` is empty. A
     #: document outside the root is an :class:`OptionsError`.
     document_path: str | Path | None = None
+    #: Reads the document's LegalDown attachment files (§12.4), whose content is then
+    #: rendered after the body (§13.8): called with the path of one, relative to the
+    #: document and normalized, it returns the text, or None when there is no such
+    #: file (``legaldown.file_loader(directory)`` is such a function for files on
+    #: disk). It is asked only for the files the document declares in
+    #: ``attachments`` that are LegalDown files within the document's own
+    #: directory (never ``../x.lgd``), each once; what it raises is not caught.
+    #: None (the default) reads nothing: an attachment is then a placeholder with
+    #: its title. Any other attachment (a PDF, say) always is, and an
+    #: ``{{include:}}`` is not processed either way.
+    resolve: LoadFile | None = None
     #: The document and the style are somebody else's, as for a service that
     #: renders what its users upload. The renderer then requires a
     #: ``document_root`` (§2.3: an implementation that processes documents it
@@ -172,15 +184,22 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
 
     source = normalize_source(source)
     assembled: list[Diagnostic] = []
+    resolve = options.resolve
     if options.answers is not None:
-        source, assembled = _assemble(source, options.answers, options.filename)
+        source, assembled, resolve = _assemble(source, options.answers, options.filename, resolve)
     document = _parse(source, options.filename)
-    result = validate(document, final=options.final)
-    diagnostics = assembled + list(result.diagnostics)
+    reader = AnnexReader(resolve, document) if resolve is not None else None
+    result = validate(document, final=options.final, resolve=reader)
+    if reader is None:
+        annexes = Annexes()
+        diagnostics = assembled + list(result.diagnostics)
+    else:
+        annexes = read_annexes(document, result, reader)
+        diagnostics = assembled + reader.own(result.diagnostics) + annexes.diagnostics
     if options.strict and any(d.level == "error" for d in diagnostics):
         raise RenderRefused(diagnostics)
 
-    tree, extra = _resolve(document, result, style, base, options.untrusted)
+    tree, extra = _resolve(document, result, style, base, options.untrusted, annexes)
     assert_resolved(tree)
     plan = None
     if isinstance(writer, DocxWriter):
@@ -192,7 +211,7 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     # The renderer's findings that the validator's or the assembly's already
     # name (the same rule, level and message), wherever they are, are not repeated;
     # the rest follow in the order of their lines.
-    diagnostics += [d for d in by_line(extra) if not repeats(d, diagnostics)]
+    diagnostics += [d for d in by_line(extra, annexes.paths) if not repeats(d, diagnostics)]
     if options.strict and any(d.level == "error" for d in diagnostics):
         raise RenderRefused(diagnostics)
 
@@ -253,21 +272,26 @@ def _document_base(options: RenderOptions) -> str | None:
     return "/".join(parts) or "."
 
 
-def _assemble(source: str, answers: Mapping[str, Any], filename: str = "") -> tuple[str, list[Diagnostic]]:
-    """*source* assembled with *answers* (§15.7), and the assembly's
-    Warnings (such as ``answer-unknown``). Raises RenderRefused when it
+def _assemble(source: str, answers: Mapping[str, Any], filename: str,
+              resolve: LoadFile | None) -> tuple[str, list[Diagnostic], LoadFile | None]:
+    """*source* assembled with *answers* (§15.7), the assembly's
+    Warnings (such as ``answer-unknown``), and a reader of its attachment files
+    as assembled, when *resolve* reads them. Raises RenderRefused when it
     cannot be assembled: the template has Errors, for which §15.7.2 defines
     no output, or the answers do (``answer-invalid``, ``answer-missing``),
-    or the template needs files a renderer below Full does not read
-    (includes, LegalDown attachments, translations; §17.6)."""
-    findings = _named(validate(_parse(source, filename)).diagnostics, filename)
+    or the template needs files the renderer does not read (includes,
+    translations, and LegalDown attachments without *resolve*; §17.6)."""
+    template = _parse(source, filename)
+    reader = AnnexReader(resolve, template) if resolve is not None else None
+    findings = _named(AnnexReader.own(validate(template, resolve=reader).diagnostics) if reader is not None
+                      else validate(template).diagnostics, filename)
     errors = sum(1 for d in findings if d.level == "error")
     if errors:
         raise RenderRefused(findings, f"Assembly refused: the template has {errors} error(s), "
                                       "and only a template without errors can be assembled (§15.7.2).")
     try:
-        # No resolve=: a template that needs other files is refused (§17.6).
-        result = parse_template(source).form(answers).assemble()
+        # A template that needs a file that is not read is refused (§17.6).
+        result = parse_template(source, resolve=reader).form(answers).assemble()
     except AssemblyError as error:
         raise DocumentError(f"The template cannot be assembled: {error}") from error
     diagnostics = _named(result.diagnostics, filename)
@@ -276,7 +300,10 @@ def _assemble(source: str, answers: Mapping[str, Any], filename: str = "") -> tu
         raise RenderRefused(diagnostics, f"Assembly refused: {len(errors)} error(s) in the answers or "
                                          "the template (§15.7).")
     # The source was normalized, and assembly keeps its line breaks.
-    return result.output, diagnostics
+    if reader is None:
+        return result.output, diagnostics, None
+    files = {annex_path(path): text for path, text in result.files.items()}
+    return result.output, diagnostics, lambda path: files[path] if path in files else reader(path)
 
 
 def _named(diagnostics: Iterable[Diagnostic], filename: str) -> list[Diagnostic]:
@@ -294,10 +321,10 @@ def _parse(source: str, filename: str = "") -> Document:
 
 
 def _resolve(document: Document, result: ValidationResult, style: Style,
-             base: str | None, untrusted: bool = False) -> tuple[RenderTree, list[Diagnostic]]:
+             base: str | None, untrusted: bool, annexes: Annexes) -> tuple[RenderTree, list[Diagnostic]]:
     diagnostics: list[Diagnostic] = []
     # Raw HTML is never emitted; the validator reports it (raw-html, §8.7).
-    tree = build_tree(document, result)
+    tree = build_tree(document, result, annexes.body_identifiers)
     locale = parse_locale(style.locale) if style.locale else None
     if style.locale and locale is None:
         shown = "" if untrusted else f" '{style.locale}'"
@@ -318,7 +345,7 @@ def _resolve(document: Document, result: ValidationResult, style: Style,
             ))
             locale = parse_locale("en")
     assert locale is not None
-    resolved, found = resolve_tree(tree, document, result, style, Formatter(locale, style.values), base)
+    resolved, found = resolve_tree(tree, document, result, style, Formatter(locale, style.values), base, annexes)
     return resolved, diagnostics + found
 
 

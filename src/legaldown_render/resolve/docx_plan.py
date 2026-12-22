@@ -31,7 +31,7 @@ from typing import Literal, NamedTuple
 
 from legaldown import Diagnostic
 
-from ..diagnostics import by_line
+from ..diagnostics import by_line, located
 from ..style.model import LevelFormat, Style
 from ..tree import (
     Blank,
@@ -58,8 +58,10 @@ from ..tree import (
     TermRef,
     Text,
     Value,
+    all_sections,
     has_visible_content,
     iter_inlines,
+    iter_located_attachment_inlines,
     iter_located_body_inlines,
     iter_tree_inlines,
     plain_text,
@@ -664,6 +666,9 @@ class _Planner:
         self.drifts: list[_Drift] = []
         self.open_drift: dict[tuple[int, int], _Drift] = {}
         self.heading_num: Num | None = None
+        #: While the content of an attachment is planned: the num of its headings, once it has one.
+        self.in_annex = False
+        self.annex_num: Num | None = None
         self.bullet_nums: dict[str, Num] = {}
         self.depth_reported = False
         self.definitions = _definitions(self.formats, max_left=self.max_left)
@@ -706,7 +711,7 @@ class _Planner:
         """Record a finding; the same one (rule, level, message) again is one, at the lowest line."""
         key = (rule, level, message)
         index = self.found.get(key)
-        found = Diagnostic(rule=rule, level=level, message=message, line=line, file=self.file)
+        found = Diagnostic(rule=rule, level=level, message=message, **located(line, self.file))
         if index is None:
             self.found[key] = len(self.diagnostics)
             self.diagnostics.append(found)
@@ -893,7 +898,7 @@ class _Planner:
         if not any(not p.number for made in built.values() for p in made.pieces if isinstance(p, Field)):
             return {}, []  # no field returns the text of a heading: nothing can lead back into one
         inside: dict[str, list[str]] = {}
-        for section in self.tree.sections:
+        for section in all_sections(self.tree):
             if section.unit is not None:
                 targets = [i.target_unit for i in iter_inlines(section.title)
                            if isinstance(i, CrossRef) and i.target_unit in built]
@@ -913,7 +918,7 @@ class _Planner:
         """What a field that returns a heading's text gives, worked out from the runs the heading is written with
         (§13.3): a reference in the title is the text of the fields it is written as (which return the text of other
         headings, worked out first), or its own text where it is written as text."""
-        sections = {section.unit: section for section in self.tree.sections if section.unit is not None}
+        sections = {section.unit: section for section in all_sections(self.tree) if section.unit is not None}
         for heading in order:
             section = sections.get(heading)
             if section is None:
@@ -923,9 +928,10 @@ class _Planner:
                 made = built.get(ref.target_unit or "")
                 if made is None or ref.target_unit in cyclic.get(heading, ()):
                     return ref.text
-                return "".join(piece if isinstance(piece, str) else
-                               text_of(piece.tokens) if piece.number else self.heading_text[piece.owner]
-                               for piece in made.pieces)
+                return "".join((ref.before, *(
+                    piece if isinstance(piece, str) else
+                    text_of(piece.tokens) if piece.number else self.heading_text[piece.owner]
+                    for piece in made.pieces), ref.after))
 
             self.heading_text[heading] = _shown(section.title, shown)
 
@@ -946,9 +952,9 @@ class _Planner:
         for inline in iter_tree_inlines(self.tree):
             if isinstance(inline, CrossRef) and inline.target_unit is not None:
                 found.setdefault(inline.target_unit, _Reference(inline.target_unit, inline.section_unit,
-                                                                inline.text, None))
+                                                                inline.reference, None))
         if found:
-            for inline, line in iter_located_body_inlines(self.tree):
+            for inline, line in (*iter_located_body_inlines(self.tree), *iter_located_attachment_inlines(self.tree)):
                 if isinstance(inline, CrossRef) and inline.target_unit in found and line is not None:
                     known = found[inline.target_unit]
                     if known.line is None or line < known.line:
@@ -975,7 +981,7 @@ class _Planner:
             self.report("render-docx-reference-word-only", "info",
                         f"The cross-reference '{printable(first)}' leaves out the words of a number with Word's \\t "
                         f"switch, which LibreOffice ignores: there it reads '{printable(lo)}'{more}.", None)
-        for section in self.tree.sections:
+        for section in all_sections(self.tree):
             if section.unit in cyclic:
                 where = f"line {section.line}" if section.line is not None else f"section {section.unit}"
                 self.report("render-docx-reference-cycle", "warning",
@@ -1057,14 +1063,17 @@ class _Planner:
         if self.formats.headings:
             self.heading_num = self.new_num(self.abstract("headings"))
             formats = [f for f in (*self.formats.enumerated[:1], self.formats.paragraphs) if f is not None]
-            self.reserve5 = any(section.level == 5 for section in self.tree.sections) and any(
+            self.reserve5 = any(section.level == 5 for section in all_sections(self.tree)) and any(
                 shows_section(f.label, [f.ref], 0) for f in formats)
         for block in self.tree.preamble:
             self.block(block, None)
-        for section in self.tree.sections:
-            self.section(section)
-            for block in section.blocks:
-                self.block(block, section)
+        self.sections(self.tree.sections)
+        for attachment in self.tree.attachments:
+            for block in attachment.preamble:
+                self.block(block, None)
+            self.annex_num = None
+            self.in_annex = True
+            self.sections(attachment.sections)
         self.report_section_labels()
         self.report_libreoffice_counts()
         for drift in self.drifts:
@@ -1080,12 +1089,23 @@ class _Planner:
         return (DocxPlan(abstracts, tuple(self.nums), heading_id, units=units, anchors=anchors, refs=refs, toc=toc),
                 by_line(self.diagnostics))
 
+    def sections(self, sections: Sequence[Section]) -> None:
+        self.alternatives.clear()
+        for section in sections:
+            self.section(section)
+            for block in section.blocks:
+                self.block(block, section)
+
     def block(self, block: object, section: Section | None, quoted: bool = False) -> None:
         """Plan *block*; *quoted*: it stands in a quote or a drafting note (§13.2), whose items are numbered like any
         other but, being built on the section whatever they are nested in, never ride the heading list."""
         match block:
             case Paragraph(unit=str()) if section is not None:
                 self.paragraph(block, section)
+            case Paragraph(unit=str() as unit):
+                # What a reference points at before the first heading of an attachment: a bookmark and no number.
+                self.parent[unit], self.desig[unit] = None, []
+                self.add(block, "paragraph", None, None, explicit=False)
             case List():
                 self.list_(block, section, quoted)
             case Quote(blocks=blocks) | DraftingNote(blocks=blocks):
@@ -1312,6 +1332,14 @@ class _Planner:
         while self.alternatives and self.alternatives[-1].level >= section.level:
             self.alternatives.pop()
         num, explicit = self.heading_num, False
+        if self.in_annex:
+            # An attachment's headings are on the headings' list too, so that everything in them is numbered as in the
+            # body, but in a num of its own that starts at the attachment's first number. Their style is not the
+            # body's headings', which would put them among the articles in Word's table of contents, and carries no
+            # numbering, so each says its own.
+            if self.annex_num is None:
+                self.annex_num = self.new_num(abstract, ilvl, section.number)
+            num, explicit = self.annex_num, True
         if self.alternatives:
             context = self.alternatives[-1]
             if context.num is None:

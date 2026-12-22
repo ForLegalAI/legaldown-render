@@ -35,7 +35,7 @@ The specification defines three cumulative conformance levels (§17):
 |---|---|---|
 | 1 — Core | Parse and validate a single document | `legaldown-validator` |
 | 2 — Rendering | Numbering, resolving directives, output formats, template view | **this package** |
-| 3 — Full | Anything that reads other files: includes, attachment contents, amendments, bilingual sets | later, in whichever package owns file access |
+| 3 — Full | Anything that reads other files: includes, attachment contents, amendments, bilingual sets | attachment contents: **this package**, through the caller's reader ([ADR 0009](decisions/0009-attachments-through-a-reader.md)); the rest later |
 
 At Rendering level (§17.3) the renderer MUST:
 

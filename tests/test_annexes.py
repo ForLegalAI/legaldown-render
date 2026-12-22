@@ -1,0 +1,490 @@
+"""The content of LegalDown attachment files (§12.4, §13.8, docs/decisions/0009): what is read and what is refused, one
+numbering and one namespace over several files, references across them, and the three writers."""
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+
+import pytest
+from conftest import DOCUMENTS, GOLDEN, run_cli_text, spec_root
+from docx_support import (
+    W,
+    libreoffice_export,
+    parts,
+    require_libreoffice,
+    require_schemas,
+    tool_missing,
+    validation_errors,
+)
+from legaldown import file_loader, parse, validate
+from test_docx_acceptance import STYLES, Shown, check
+from test_docx_plan import VARIANTS, assert_planned_as_resolved
+
+from legaldown_render import OptionsError, RenderOptions, RenderRefused, StyleError, render
+from legaldown_render.annexes import AnnexReader, read_annexes
+from legaldown_render.resolve.docx_plan import plan_docx
+from legaldown_render.tree import CrossRef, assert_resolved, iter_tree_inlines, tree_anchors
+
+ANNEXES = (DOCUMENTS / "annexes.lgd").read_text(encoding="utf-8")
+READ = file_loader(DOCUMENTS)
+CONTINUE = {"attachments.numbering": "continue"}
+NONE = {"numbering.scheme": "none"}
+
+
+def front(*attachments: tuple[str, ...], extra: str = "", title: str = "Main") -> str:
+    """Frontmatter that declares *attachments*, each ``(id, title, file)`` or ``(id, title, file, when)``."""
+    declared = "".join(f'  - id: {a[0]}\n    title: "{a[1]}"\n    file: {a[2]}\n' + (f'    when: "{a[3]}"\n' if a[3:] else "")
+                       for a in attachments)
+    return f'---\ntitle: "{title}"\n{extra}attachments:\n{declared}---\n\n'
+
+
+ONE = front(("a", "Annex A", "a.lgd"))
+TWO = front(("a", "Annex A", "a.lgd"), ("b", "Annex B", "b.lgd"))
+QUESTION = "questions:\n  opt:\n    type: boolean\n    prompt: Opt?\n  who:\n    type: text\n    prompt: Who?\n"
+
+
+def made(source: str, files: dict[str, str] | None = None, output_format: str = "text", **settings: object):  # noqa: ANN201
+    return render(source, format=output_format, resolve=(files or {}).get, filename="main.lgd", **settings)
+
+
+def lines(source: str, files: dict[str, str], **settings: object) -> list[str]:
+    return [line for line in made(source, files, **settings).output.split("\n") if line]
+
+
+def found(result: object, rule: str) -> list:
+    return [d for d in result.diagnostics if d.rule == rule]  # type: ignore[attr-defined]
+
+
+# -- What is read -----------------------------------------------------------------
+
+
+def test_without_a_reader_nothing_changes() -> None:
+    """An attachment is the placeholder it always was, and nothing says that a file is missing."""
+    result = render(ANNEXES, format="text")
+    assert "File: schedules/pricing.lgd" in result.output and "Rates" not in result.output
+    assert not found(result, "attachment-file-missing")
+    assert all(not a.preamble and not a.sections for a in result.tree.attachments)
+
+
+def test_only_declared_legaldown_files_are_asked_for_and_each_once() -> None:
+    asked: list[str] = []
+    files = {"a.lgd": "## P\n\n{{include: inc.lgd}}\n", "s/b.lgd": "## Q\n", "inc.lgd": "secret", "old.lgd": "old"}
+
+    def read(path: str) -> str | None:
+        asked.append(path)
+        return files.get(path)
+
+    source = front(("a", "A", "./x/../a.lgd"), ("b", "B", "s/b.lgd"), ("c", "C", "s/b.lgd"), ("d", "D", "d.pdf"),
+                   ("e", "E", "../up.lgd"), extra="amends:\n  title: Old\n  date: 2020-01-01\n  file: old.lgd\n")
+    result = render(source + "# One\n\n{{include: inc.lgd}}\n", format="text", resolve=read)
+    assert sorted(asked) == ["a.lgd", "s/b.lgd"]
+    assert "secret" not in result.output and result.output.count("[NOT PROCESSED: include inc.lgd]") == 2
+    assert not found(result, "include-file-missing")
+    # The file two attachments declare is shown under each, and a file outside the directory is a placeholder.
+    assert [len(a.sections) for a in result.tree.attachments] == [1, 1, 1, 0, 0]
+    assert [a.file for a in result.tree.attachments] == ["", "", "", "File: d.pdf", "File: ../up.lgd"]
+
+
+def test_a_missing_file_is_an_error_and_is_marked() -> None:
+    result = made(ONE + "# One\n")
+    assert "[NOT PROCESSED: attachment a.lgd]" in result.output
+    [missing] = found(result, "attachment-file-missing")
+    assert (missing.level, missing.file, missing.line) == ("error", "main.lgd", 6)
+    with pytest.raises(RenderRefused):
+        made(ONE + "# One\n", strict=True)
+
+
+def test_an_empty_file_is_an_annex_with_nothing_in_it() -> None:
+    result = made(ONE + "# One\n", {"a.lgd": ""})
+    assert not found(result, "attachment-file-missing") and "NOT PROCESSED" not in result.output
+    assert result.output.rstrip().endswith("Annex A")
+
+
+@pytest.mark.parametrize("text", ["---\ntitle: x\n---\n\n## P\n", "# P\n\ntext\n", "text\n\n# P {#p}\n"])
+def test_a_file_that_is_no_attachment_file_is_marked_and_not_drawn(text: str) -> None:
+    result = made(ONE + "# One\n", {"a.lgd": text})
+    assert "[NOT PROCESSED: attachment a.lgd]" in result.output and "\n1. P" not in result.output
+    [marked] = [d for d in found(result, "render-not-processed") if "attachment file" in d.message]
+    assert (marked.level, marked.file, marked.line) == ("warning", "main.lgd", 6)
+    assert any(d.level == "error" and d.file == "a.lgd" for d in result.diagnostics)
+
+
+def test_the_marker_shows_even_where_the_style_omits_placeholders() -> None:
+    source = front(("a", "Annex A", "a.lgd"), ("b", "Annex B", "b.pdf"), ("c", "Annex C", "c.lgd")) + "# One\n"
+    output = made(source, {"a.lgd": "## P\n"}, overrides={"attachments.render": "omit"}).output
+    assert "Annex A" in output and "1. P" in output and "Annex B" not in output
+    assert "Annex C" in output and "[NOT PROCESSED: attachment c.lgd]" in output
+
+
+def test_what_the_reader_raises_is_the_callers() -> None:
+    def broken(path: str) -> str | None:
+        raise PermissionError(path)
+
+    with pytest.raises(PermissionError):
+        render(ONE + "# One\n", resolve=broken)
+    with pytest.raises(TypeError, match="must return the text"):
+        render(ONE + "# One\n", resolve=lambda path: b"bytes")  # type: ignore[arg-type,return-value]
+
+
+def test_the_text_of_the_annexes_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One long file declared many times cannot make the output long without end."""
+    monkeypatch.setattr("legaldown_render.annexes.MAX_ANNEX_TEXT", 250)
+    source = front(*((f"a{n}", f"A{n}", "a.lgd") for n in range(5))) + "# One\n"
+    result = made(source, {"a.lgd": "## P\n\n" + "x" * 94})
+    assert result.output.count("x" * 94) == 2 and result.output.count("[NOT PROCESSED: attachment a.lgd]") == 3
+    assert len(found(result, "render-not-processed")) == 3
+
+
+def test_line_endings_and_a_byte_order_mark_are_read_as_in_the_document() -> None:
+    result = made(ONE + "# One\n", {"a.lgd": "\ufeffintro\r\n\r\n## P\r\n\r\n{{ref: gone}}\r\n"})
+    assert "\ufeff" not in result.output and "\r" not in result.output
+    assert [(d.file, d.line) for d in found(result, "ref-broken")] == [("a.lgd", 5)]
+
+
+# -- Findings ---------------------------------------------------------------------
+
+
+def test_a_finding_names_the_file_it_is_in_and_the_documents_come_first() -> None:
+    files = {"a.lgd": "## P {#p}\n\n- one {#i}\n\n{{include: x.lgd}}\n", "b.lgd": "{{include: x.lgd}}\n\n## Q\n"}
+    result = made(TWO + "# One\n\ntext\n\ntext\n\n{{include: x.lgd}}\n", files)
+    where = [(d.file, d.line) for d in found(result, "render-not-processed")]
+    assert where == [("main.lgd", 18), ("a.lgd", 5), ("b.lgd", 1)]
+    assert all(type(d.line) is int for d in result.diagnostics if d.line is not None)
+
+
+def test_the_same_finding_in_two_files_is_two() -> None:
+    files = {"a.lgd": "## P\n\n![x](https://example.com/x.png)\n", "b.lgd": "## Q\n\n![x](https://example.com/x.png)\n"}
+    result = made(TWO + "# One\n", files)
+    assert sorted(d.file for d in result.diagnostics if d.line == 3 and d.file != "main.lgd") == ["a.lgd", "b.lgd"]
+
+
+# -- Numbers and references -----------------------------------------------------------
+
+
+FILES = {"a.lgd": "## P {#p}\n\n- one {#item}\n\n### Q {#q}\n\n{{ref: p}} {{ref: r}} {{ref: one}}\n",
+         "b.lgd": "opening {#start}\n\n- first {#first}\n\n## R {#r}\n\n{{ref: item}} {{ref: first}}\n"}
+BODY = TWO + "# One {#one}\n\n# Two\n\n{{ref: p}} / {{ref: item}} / {{ref: q}} / {{ref: r}} / {{ref: start}} / {{ref: first}}\n"
+
+
+@pytest.mark.parametrize(("overrides", "body", "in_a", "in_b"), [
+    ({}, "Annex A, 1 / Annex A, 1(a) / Annex A, 1.1 / Annex B, 1 / Annex B / Annex B, (a)",
+     "1 Annex B, 1 Main, 1", "Annex A, 1(a) (a)"),
+    (CONTINUE, "3 / 3(a) / 3.1 / 4 / Annex B / Annex B, (a)", "3 4 1", "3(a) (a)"),
+    (NONE, "Annex A, P / Annex A, P (a) / Annex A, Q / Annex B, R / Annex B / Annex B, (a)",
+     "P Annex B, R Main, One", "Annex A, P (a) (a)"),
+    ({"references.format": "§ {designation}", "references.scoped": "{reference} of {scope}"},
+     "§ 1 of Annex A / § 1(a) of Annex A / § 1.1 of Annex A / § 1 of Annex B / Annex B / § (a) of Annex B",
+     "§ 1 § 1 of Annex B § 1 of Main", "§ 1(a) of Annex A § (a)"),
+])
+def test_a_reference_reads_from_where_it_stands(overrides: dict, body: str, in_a: str, in_b: str) -> None:
+    output = lines(BODY, FILES, overrides=overrides)
+    assert body in output and in_a in output and in_b in output
+
+
+def test_each_annex_is_numbered_from_one_or_goes_on() -> None:
+    def labels(**settings: object) -> list[list[str | None]]:
+        tree = made(BODY, FILES, **settings).tree
+        return [[s.label for s in part.sections] for part in (tree, *tree.attachments)]
+
+    assert labels() == [["1.", "2."], ["1.", "1.1"], ["1."]]
+    assert labels(overrides=CONTINUE) == [["1.", "2."], ["3.", "3.1"], ["4."]]
+
+
+def test_annexes_that_exclude_each_other_go_on_from_the_same_number() -> None:
+    source = front(("a", "A", "a.lgd", "opt"), ("b", "B", "b.lgd", "!opt"), ("c", "C", "c.lgd"), extra=QUESTION) + "# One\n"
+    files = {"a.lgd": "## P\n\n## P2\n", "b.lgd": "## Q\n", "c.lgd": "## R\n"}
+    tree = made(source, files, overrides=CONTINUE).tree
+    assert [[s.label for s in a.sections] for a in tree.attachments] == [["2.", "3."], ["2."], ["4."]]
+
+
+def test_alternative_clauses_in_an_annex_share_a_number() -> None:
+    """Which needs the questions, and those are the document's."""
+    text = "## Fee {#fee when=opt}\n\na\n\n## Fee {#fee when=!opt}\n\nb\n\n## End\n"
+    tree = made(front(("a", "A", "a.lgd"), extra=QUESTION) + "# One\n", {"a.lgd": text}).tree
+    assert [s.label for s in tree.attachments[0].sections] == ["1.", "1.", "2."]
+
+
+def test_two_annexes_of_one_title_cannot_be_told_apart() -> None:
+    source = front(("a", "Annex", "a.lgd"), ("b", "Annex", "b.lgd")) + "# One\n\n{{ref: p}}\n"
+    files = {"a.lgd": "## P {#p}\n", "b.lgd": "## Q\n"}
+    assert len(found(made(source, files), "render-ref-ambiguous")) == 1
+    assert not found(made(source.replace("Annex", "Other", 1), files), "render-ref-ambiguous")
+
+
+def test_a_long_title_is_cut_in_a_reference() -> None:
+    source = front(("a", "T" * 5000, "a.lgd")) + "# One\n\n" + "{{ref: p}} " * 50 + "\n"
+    assert len(made(source, {"a.lgd": "## P {#p}\n"}).output) < 50 * 1010 + 10000
+
+
+def test_a_title_with_field_names_in_it_is_text() -> None:
+    source = front(("a", "The {reference} {scope}", "a.lgd")) + "# One\n\n{{ref: p}}\n"
+    assert "The {reference} {scope}, 1" in lines(source, {"a.lgd": "## P {#p}\n"})
+
+
+def test_the_opening_of_an_annex_holds_an_anchor_only_below_a_heading() -> None:
+    """The validator reads an annex after the text before it: with no heading above, it is the document's preamble (§4.4).
+    What it reports as broken is broken in the output, and what it accepts resolves."""
+    files = {"a.lgd": "opening {#start}\n\n- item {#item}\n\n## P\n"}
+    for body in ("", "# One\n\n"):
+        result = made(ONE + body + "{{ref: start}} {{ref: item}}\n", files)
+        assert result.output.count("BROKEN REF") == len(found(result, "ref-broken")) == (0 if body else 2)
+        assert ("{#start}" in result.output) == (not body)
+
+
+# -- One namespace ---------------------------------------------------------------------
+
+
+def test_identifiers_are_one_set_over_the_files_as_the_validator_has_them() -> None:
+    """A heading's automatic identifier yields to any explicit one and to an earlier heading, in any file (§5.5). The
+    validator says so per heading; the renderer's identifiers are compared with what it says."""
+    files = {"a.lgd": "## Term\n\n## Fees\n\n## Annex A\n", "b.lgd": "## Term\n\n## Other {#fees}\n\n- x {#scope}\n"}
+    source = TWO + "# Term\n\n# Scope\n"
+    result = made(source, files)
+    anchors = [[s.identifier for s in part.sections] for part in (result.tree, *result.tree.attachments)]
+    assert anchors == [["term", "scope-2"], ["term-2", "fees-2", "annex-a"], ["term-3", "fees"]]
+    adjusted = {(d.file, d.line): re.search(r"adjusted to '([^']+)'", d.message)[1]  # type: ignore[index]
+                for d in found(result, "anchor-autogen-collision")}
+    assert adjusted == {("main.lgd", 14): "scope-2", ("a.lgd", 1): "term-2", ("a.lgd", 3): "fees-2", ("b.lgd", 1): "term-3"}
+    every = [a for part in anchors for a in part]
+    assert len(set(every)) == len(every)
+
+
+def test_the_combined_document_adds_nothing_to_a_document_whose_annexes_are_empty() -> None:
+    document = parse((DOCUMENTS / "features.lgd").read_text(encoding="utf-8"))
+    reader = AnnexReader(lambda path: "", document)
+    result = validate(document, resolve=reader)
+    annexes = read_annexes(document, result, reader)
+    assert annexes.body_identifiers == tuple(s.identifier for s in result.index.sections)
+
+
+def test_a_term_defined_in_an_annex_is_a_link_to_it() -> None:
+    files = {"a.lgd": '## P\n\nThe "Base Fee" {{def: fee}} is {{ref: p}}.\n'}
+    result = made(ONE + "# One\n\n{{term: fee}} {{term: fee, label=x}}\n", files, "html")
+    assert 'href="#def:fee">Base Fee</a>' in result.output and 'id="def:fee"' in result.output
+
+
+def test_every_link_of_the_tree_leads_somewhere() -> None:
+    tree = render(ANNEXES, format="html", resolve=READ).tree
+    assert_resolved(tree)
+    targets = {i.target for i in iter_tree_inlines(tree) if isinstance(i, CrossRef)}
+    assert len(targets) > 5 and targets <= tree_anchors(tree)
+
+
+def test_a_reference_says_what_is_around_it() -> None:
+    tree = made(BODY, FILES, overrides={"references.scoped": "({scope}: {reference}!)"}).tree
+    refs = [i for i in iter_tree_inlines(tree) if isinstance(i, CrossRef) and i.before]
+    assert refs and all(r.text == r.before + r.reference + r.after for r in refs)
+    assert (refs[0].before, refs[0].reference, refs[0].after) == ("(Annex A: ", "1", "!)")
+
+
+# -- Paths ------------------------------------------------------------------------------
+
+
+def test_the_paths_in_an_annex_are_relative_to_it() -> None:
+    source = front(("a", "A", "docs a/a.lgd"), ("b", "B", "b.pdf")) + "# One\n"
+    text = "## P\n\n![x](img/x.png) [y](../y.html) [z](https://example.com/) [q](#p) {{attach: b}}\n"
+    page = made(source, {"docs a/a.lgd": text}, "html", overrides={"attachments.render": "omit"}).output
+    for target in ('src="docs%20a/img/x.png"', 'href="docs%20a/../y.html"', 'href="https://example.com/"', 'href="#p"',
+                   'href="b.pdf"'):
+        assert target in page
+
+
+def test_the_document_root_bounds_the_paths_of_an_annex() -> None:
+    source = front(("a", "A", "s/a.lgd")) + "# One\n"
+    for path, outside in (("../x.png", False), ("../../x.png", True)):
+        result = made(source, {"s/a.lgd": f"## P\n\n![x]({path})\n"}, document_root=".")
+        assert [(d.file, d.line) for d in found(result, "path-outside-root")] == [("s/a.lgd", 3)] * outside
+
+
+# -- Templates ------------------------------------------------------------------------------
+
+
+TEMPLATE = front(("a", "Annex for {{placeholder: who}}", "a.lgd", "opt"), ("b", "Annex B", "b.lgd", "!opt"),
+                 extra=QUESTION) + "# One\n\nSee {{ref: p}}. {when=opt}\n\nSee {{ref: r}}. {when=!opt}\n"
+PARTS = {"a.lgd": "## P {#p}\n\nFor {{placeholder: who}}.\n\n## Yes {when=opt}\n\n## No {when=!opt}\n", "b.lgd": "## R {#r}\n"}
+
+
+def test_a_template_is_assembled_with_its_annexes() -> None:
+    kept = made(TEMPLATE, PARTS, answers={"opt": True, "who": "Dan"}).output
+    assert "See Annex for Dan, 1." in kept and "For Dan." in kept and "2. Yes" in kept
+    assert "No" not in kept and "Annex B" not in kept
+    dropped = made(TEMPLATE, PARTS, answers={"opt": False, "who": "Dan"}).output
+    assert "See Annex B, 1." in dropped and "1. R" in dropped and "Annex for" not in dropped
+
+
+def test_a_template_with_annexes_needs_the_reader() -> None:
+    with pytest.raises(RenderRefused):
+        render(TEMPLATE, answers={"opt": True, "who": "Dan"})
+
+
+def test_an_unanswered_template_shows_the_condition_of_an_annex_and_its_blanks() -> None:
+    output = made(TEMPLATE, PARTS).output
+    assert "Annex for [_____]\n[Only if: opt]" in output and "For [_____]." in output
+
+
+# -- The style ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("overrides", [{"attachments.numbering": "sometimes"}, {"references.scoped": "{scope}"},
+                                       {"references.scoped": "{reference}"}, {"references.scoped": "{scope} {reference} {x}"}])
+def test_the_settings_are_checked(overrides: dict) -> None:
+    with pytest.raises(StyleError):
+        made(ONE + "# One\n", overrides=overrides)
+
+
+def test_the_contents_lists_the_sections_of_an_annex_below_its_title() -> None:
+    def entries(depth: int) -> list[tuple[int, str | None]]:
+        settings = {"contents.enabled": True, "contents.depth": depth}
+        return [(e.level, e.label) for e in made(BODY, FILES, overrides=settings).tree.contents]
+
+    assert entries(2) == [(1, "1."), (1, "2."), (1, None), (2, None), (2, None)]
+    assert entries(3) == [(1, "1."), (1, "2."), (1, None), (2, None), (3, "1."), (2, None), (3, "1.")]
+    assert entries(4)[5] == (4, "1.1")
+
+
+# -- HTML -------------------------------------------------------------------------------------------
+
+
+def test_the_headings_of_an_annex_are_below_its_title() -> None:
+    page = made(ONE + "# One\n", {"a.lgd": "## P\n\n### Q\n\n#### R\n\n##### S\n"}, "html").output
+    assert re.findall(r"<(h\d) class=\"ld-heading\"", page) == ["h2", "h4", "h5", "h6", "h6"]
+    assert page.count("<section") == page.count("</section>")
+
+
+# -- The three formats of the test document --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("name", "output_format", "settings"), [
+    ("annexes.default.txt", "text", {}), ("annexes.default.html", "html", {}),
+    ("annexes.continue.txt", "text", {"overrides": {**CONTINUE, "contents.enabled": True, "contents.depth": 5}}),
+])
+def test_golden(name: str, output_format: str, settings: dict, update_golden: bool) -> None:
+    output = render(ANNEXES, format=output_format, resolve=READ, **settings).output
+    golden = GOLDEN / name
+    if update_golden:
+        golden.write_text(output, encoding="utf-8", newline="\n")
+    assert output == golden.read_bytes().decode("utf-8")
+
+
+#: Documents whose annexes put Word's numbering to the test, with the reader of each.
+WORD: dict[str, tuple[str, Callable[[str], str | None]]] = {
+    "annexes": (ANNEXES, READ),
+    "references": (BODY, FILES.get),
+    "no headings above": (TWO + "Text.\n", {"a.lgd": "- x\n- y\n\n## P\n\n1. one\n2. two\n", "b.lgd": "- x\n"}.get),
+    "alternatives": (
+        front(("a", "A", "a.lgd", "opt"), ("b", "B", "b.lgd", "!opt"), ("c", "C", "c.lgd"), extra=QUESTION)
+        + "# One {#one when=opt}\n\n## Sub\n\n# One {#one when=!opt}\n\n## Sub\n",
+        {"a.lgd": "## P {#p when=opt}\n\n- i\n\n## P {#p when=!opt}\n\n### Under\n\n- i\n\n## Q\n\n### Under\n",
+         "b.lgd": "## R\n\n### S\n\n## T\n", "c.lgd": "## U {#u}\n\n{{ref: u}} {{ref: one}}\n"}.get),
+    "deep": (ONE + "# One\n\n## Two\n\n### Three\n",
+             {"a.lgd": "## P\n\n### Q\n\n- a\n  - b {#b}\n\n#### R\n\n##### S\n\n###### T\n\ntext\n\n## P2\n\n{{ref: b}}\n"}.get),
+}
+
+
+@pytest.mark.parametrize("numbering", ["restart", "continue"])
+@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("name", WORD)
+def test_word_counts_as_the_renderer_does(name: str, variant: str, numbering: str) -> None:
+    source, read = WORD[name]
+    settings = VARIANTS[variant]
+    overrides = {**settings.get("overrides", {}), "attachments.numbering": numbering}
+    result = render(source, format="text", resolve=read, **{**settings, "overrides": overrides})
+    assert_planned_as_resolved(result, *plan_docx(result.tree))
+
+
+def _styles_of(data: bytes) -> list[tuple[str, str]]:
+    """The style and the text of every paragraph."""
+    root = ET.fromstring(parts(data)["word/document.xml"])
+    return [((style.get(f"{W}val") if (style := node.find(f"{W}pPr/{W}pStyle")) is not None else "") or "",
+             "".join(t.text or "" for t in node.iter(f"{W}t"))) for node in root.iter(f"{W}p")]
+
+
+def test_the_headings_of_an_annex_are_not_among_the_articles_in_word() -> None:
+    """Word's contents lists the styles ``heading 1`` to ``heading N`` by their number, whatever outline level a paragraph
+    says: an annex's headings have styles of their own, and none where there is no annex."""
+    data = made(BODY, FILES, "docx").binary
+    assert [s for s in _styles_of(data) if "Heading" in s[0]] == [
+        ("Heading1", "One"), ("Heading1", "Two"), ("AttachmentsHeading", "Attachments"), ("AttachmentHeading1", "P"),
+        ("AttachmentHeading2", "Q"), ("AttachmentHeading1", "R")]
+    assert b"AttachmentHeading1" in parts(data)["word/styles.xml"]
+    assert b"AttachmentHeading1" not in parts(render(BODY, format="docx").binary)["word/styles.xml"]
+
+
+def test_the_title_in_a_reference_is_text_and_the_number_is_a_field() -> None:
+    document = parts(made(BODY, FILES, "docx").binary)["word/document.xml"].decode()
+    before, _, after = document.partition("Annex A, </w:t>")
+    assert before and re.search(r"^.{0,300}REF ld_p \\", after, re.S)
+
+
+@pytest.mark.ooxml_schema
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("name", WORD)
+def test_the_word_file_validates(name: str, style: str) -> None:
+    require_schemas()
+    source, read = WORD[name]
+    assert validation_errors(render(source, format="docx", resolve=read, **STYLES[style]).binary) == []
+
+
+@pytest.mark.libreoffice
+def test_libreoffice_shows_what_the_text_writer_prints() -> None:
+    """With the fields and the contents updated: the numbers of each annex, the references into it, and its headings in the
+    table of contents."""
+    require_libreoffice()
+    cases: dict[str, Shown] = {}
+    for name, (source, read) in WORD.items():
+        for style, settings in STYLES.items():
+            for numbering in ("restart", "continue"):
+                options = {**settings, "overrides": {**settings["overrides"], "attachments.numbering": numbering}}
+                docx = render(source, format="docx", resolve=read, **options)
+                text = render(source, format="text", resolve=read, **options)
+                rules = frozenset(d.rule for d in docx.diagnostics)
+                cases[f"c{len(cases)}"] = Shown(f"{name} {numbering}", style, text.tree, text.output, rules, docx.binary)
+    exported = libreoffice_export({key: case.data for key, case in cases.items()})
+    wrong: list[str] = []
+    for key, case in cases.items():
+        case.shown = exported[key]
+        try:
+            check(case)
+        except AssertionError as error:
+            wrong.append(f"{case.style}/{case.name}: {error}")
+    assert not wrong, "\n\n".join(wrong)
+
+
+# -- The command line and the specification ---------------------------------------------------------------
+
+
+def test_the_command_line_reads_the_files_when_told_to() -> None:
+    path = str(DOCUMENTS / "annexes.lgd")
+    plain = run_cli_text(path, "-f", "text", "-q", "-o", "-")
+    assert "File: schedules/pricing.lgd" in plain.stdout
+    read = run_cli_text(path, "-f", "text", "--attachments", "-o", "-")
+    assert read.returncode == 0 and read.stdout == (GOLDEN / "annexes.default.txt").read_text(encoding="utf-8")
+    assert f"{DOCUMENTS / 'schedules' / 'pricing.lgd'}:19: warning: [anchor-autogen-collision]" in read.stderr
+
+
+def test_an_untrusted_document_reads_only_through_the_callers_reader() -> None:
+    result = made(ONE + "# One\n", {"a.lgd": "## P\n\n[x](javascript:alert(1)) <b>x</b>\n"}, "html", untrusted=True,
+                  document_root=".")
+    assert "1." in result.output and "javascript:" not in result.output.split("</style>")[-1].replace("javascript:alert(1)", "")
+    assert "href=\"javascript" not in result.output and "<b>x</b>" not in result.output
+    with pytest.raises(OptionsError):
+        render(ONE + "# One\n", RenderOptions(resolve={}.get, untrusted=True))
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("style", ["default", "outline", "continental"])
+def test_the_examples_of_the_specification_with_their_annexes(style: str) -> None:
+    root = spec_root()
+    if root is None:
+        tool_missing("no LegalDown specification checkout (set LEGALDOWN_SPEC_DIR)")
+    drawn = 0
+    for path in sorted((root / "examples").rglob("*.lgd")) + sorted((root / "fixtures" / "valid").rglob("*.lgd")):
+        source = path.read_text(encoding="utf-8")
+        if not source.startswith("---"):
+            continue
+        for output_format in ("text", "html", "docx"):
+            result = render(source, format=output_format, style=style, resolve=file_loader(path.parent))
+        assert_resolved(result.tree)
+        drawn += sum(bool(a.preamble or a.sections) for a in result.tree.attachments)
+    assert drawn >= 3

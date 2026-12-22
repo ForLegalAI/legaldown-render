@@ -75,8 +75,8 @@ def checklist_snippet() -> str:
 
 def test_the_snippet_of_the_checklist_makes_the_documents_it_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """What the checklist tells a maintainer to run still runs, and makes every file its items name: the three styles and the
-    settings variants of both golden documents (the template has no attachments, so none of the variants about them), and
-    the document of the level nothing numbered."""
+    settings variants of both golden documents (the template has no attachments, so none of the variants about them),
+    the document of the level nothing numbered, and the contract with its attachments' content."""
     monkeypatch.chdir(REPOSITORY)
     exec(compile(checklist_snippet().replace('Path("word-check")', f"Path({str(tmp_path)!r})"), "PUBLISHING.md", "exec"), {})
     made = sorted(path.name for path in tmp_path.iterdir())
@@ -86,10 +86,10 @@ def test_the_snippet_of_the_checklist_makes_the_documents_it_names(tmp_path: Pat
     about_attachments = {"attachments-not-listed", "no-attachments-label", "separator-none", "separator-rule"}
     expected = [f"features.{name}.docx" for name in (*styles, *variants)]
     expected += [f"template.{name}.docx" for name in (*styles, *(v for v in variants if v not in about_attachments))]
-    expected.append("uncounted.default.docx")
+    expected += ["uncounted.default.docx", "annexes.restart.docx", "annexes.continue.docx"]
     assert made == sorted(expected)
     checklist = CHECKLIST.read_text(encoding="utf-8")
-    assert all(name in checklist for name in (*variants, "uncounted.default.docx"))
+    assert all(name in checklist for name in (*variants, "uncounted.default.docx", "annexes.restart", "annexes.continue"))
     assert all(parts((tmp_path / name).read_bytes())["word/document.xml"] for name in made)
 
 

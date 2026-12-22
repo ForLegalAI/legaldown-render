@@ -43,8 +43,8 @@ exact to the byte as §15.7.2 requires; the renderer only decides when to refuse
 
 - the template has Errors: §15.7.2 defines assembly only for a template without them
 - the answers do (`answer-invalid`, `answer-missing`)
-- the template needs other files (include fragments, LegalDown attachment files, translations),
-  which the renderer does not read below the Full level (§17.6)
+- the template needs files the renderer does not read (include fragments, translations, and LegalDown
+  attachment files without `RenderOptions.resolve`; §17.6)
 
 A refusal raises `RenderRefused` with the findings. Assembly Warnings, such as `answer-unknown`,
 are reported with the rest. Blanks left unanswered stay, and render as blanks: the result is a
@@ -468,6 +468,7 @@ src/legaldown_render/
 ├── cli.py             the legaldown-render command
 ├── errors.py          RenderError, StyleError, OptionsError, DocumentError, RenderRefused, InternalError
 ├── tree.py            render tree nodes (source and resolved inlines, blocks, document)
+├── annexes.py         the attachment files a caller's reader gives, in one namespace with the document (ADR 0009)
 ├── build.py           stage 3
 ├── resolve/
 │   ├── resolver.py    stage 4
@@ -618,8 +619,10 @@ out when the validator reported the same path at the same line, or at none (`dia
   writers' image check is a second line. Markdown links are not file references (§8.7): they stay
   governed by the allow-list above, since the renderer reads nothing at their targets.
 - At Rendering level, the only files read are the document, the style template, and the answers
-  file the CLI reads with `--answers` (the Python API takes answers as a mapping). Attachment
-  files and includes are never opened.
+  file the CLI reads with `--answers` (the Python API takes answers as a mapping). The content of
+  LegalDown attachments comes from the caller's function (`RenderOptions.resolve`), which is asked only for
+  the files the document declares within its own directory ([ADR 0009](decisions/0009-attachments-through-a-reader.md));
+  the CLI passes one with `--attachments`. Includes are never opened.
 - **A style template is trusted input, unless it is loaded untrusted.** By default a template, a
   `--set` value and an `extends` path are the operator's, and the loader still keeps a value from
   breaking out of the stylesheet:
@@ -708,6 +711,7 @@ its file is named). `pytest -n auto` (pytest-xdist, in the `dev` extra) runs the
 | `tests/test_diagnostic_lines.py` | The line and file of every renderer diagnostic: in each kind of block (paragraph, list item, nested item, table, quote, heading, preamble) and at frontmatter keys, the repeats left out, the tree nodes' lines, and `file:line:` on the command line |
 | `tests/test_links.py` | Which images are shown and which links are links: non-relative image paths, the link scheme allow-list, empty URLs and empty link text, and how a refusal is reported |
 | `tests/test_file_references.py` | File references (§2.3): the lexical check (relative, `../`, scheme, drive, backslash, encoding), each kind of reference with and without a root and from a subdirectory, what is shown instead, the options and `--root`, strict, and the lines |
+| `tests/test_annexes.py` | LegalDown attachment content: what is asked for and refused, findings by file, identifiers against the validator's, numbering that restarts or goes on, references across files, paths, assembly, the contents, and Word's numbering against the renderer's (simulator, schemas, LibreOffice) |
 | `tests/test_text_writer.py` | The plain-text layout: attachment separators, tables, quotes, list items and indent, blanked labels |
 | `tests/test_html.py` | The HTML writer's print stylesheet for attachments |
 | `tests/test_elements.py` | `elements.*` and `signatures.page_break_before`: the HTML rules (only for what is set, scoped in the embedded sheet), the Word styles and which paragraphs take them (a list in a quote keeps the quote's style, the header rows keep theirs), the quote indent inside a quote, `em`/`rem`, DOCX-only errors, untrusted grammars, the schemas, and LibreOffice's page count |

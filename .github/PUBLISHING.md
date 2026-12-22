@@ -118,6 +118,14 @@ for doc in ("features", "template"):
         data = render(source, format="docx", overrides={**contents, **extra}).binary
         (out / f"{doc}.{name}.docx").write_bytes(data)
 
+# a contract with the content of its LegalDown attachments (item 7)
+from legaldown import file_loader
+annexes = Path("tests/documents/annexes.lgd").read_text(encoding="utf-8")
+for numbering in ("restart", "continue"):
+    data = render(annexes, format="docx", resolve=file_loader("tests/documents"),
+                  overrides={**contents, "contents.depth": 4, "attachments.numbering": numbering}).binary
+    (out / f"annexes.{numbering}.docx").write_bytes(data)
+
 # the document of item 8's "a level nothing numbered" line: items e and f stand on a level of their list that nothing
 # in the list numbered before them
 uncounted = "---\ntitle: T\n---\n# A\n\n- a\n  - b\n    1. c\n       - d\n    - e\n    - f\n"
@@ -169,6 +177,10 @@ For each file:
    - `\u` honours the outline levels of the attachment styles and paragraphs: the attachment titles are entries, at
      the level the table of contents gives them, in every variant that lists them. If Word does not list them, the
      fix is a `\t "Attachment Title,2"` list in the field (locale list separator permitting); report it.
+   - `annexes.restart` and `annexes.continue`: after F9 the sections of each attachment are listed under its title and
+     not among the articles; their numbers start at 1 in each attachment (`restart`) or go on from the body's
+     (`continue`); a heading added in an attachment in the style `Attachment Heading 1`, by pressing Enter at the end of
+     one, takes the next number there and changes none in the body.
 8. **The numbering corner cases.** Make the check document with `python tests/word_check.py
    word-check/numbering-assumptions.docx` (from the repository root, in the project's environment): one row for each label
    form the planner relies on, each with the planner's assumption beside it, taken from the planner's own code, so that
