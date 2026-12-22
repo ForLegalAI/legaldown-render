@@ -422,6 +422,24 @@ def test_a_title_that_links_to_an_attachment_whose_title_refers_into_another() -
     assert "Schedule to Rates under C, 1" in output
 
 
+@pytest.mark.parametrize("body", ["{{attach: a}} / {{ref: bb}}", "{{ref: bb}} / {{attach: a}}"])
+def test_a_title_reads_whole_whatever_is_read_around_it(body: str) -> None:
+    source = front(("a", "Rates under {{ref: x}}", "a.lgd"), ("b", "Schedule to {{attach: a}}", "b.lgd"), ("c", "C", "c.lgd"),
+                   title="Main with {{attach: a}}")
+    files = {"a.lgd": "## A\n\n{{ref: one}}\n", "b.lgd": "## B {#bb}\n", "c.lgd": "## X {#x}\n"}
+    output = made(source + f"# One {{#one}}\n\n{body}\n", files).output
+    assert "Schedule to Rates under C, 1, 1" in output and "Main with Rates under C, 1, 1" in output
+    assert "to a" not in output and "with a" not in output
+
+
+@pytest.mark.parametrize("body", ["{{ref: bb}} {{attach: a}}", "{{attach: a}} {{ref: bb}}", "{{attach: a}}"])
+def test_an_ambiguous_reference_in_a_title_that_is_only_linked_to_is_found(body: str) -> None:
+    source = front(("a", "Rates under {{ref: x}}", "a.pdf"), ("b", "Schedule to {{attach: a}}", "b.lgd"),
+                   ("c", "C", "c.lgd"), ("d", "C", "d.lgd"))
+    files = {"b.lgd": "## B {#bb}\n", "c.lgd": "## X {#x}\n", "d.lgd": "## Y\n"}
+    assert found(made(source + f"# One\n\n{body}\n", files, overrides={"attachments.render": "omit"}), "render-ref-ambiguous")
+
+
 def test_a_document_that_begins_deeper_keeps_the_conditions_of_its_attachments() -> None:
     source = front(("a", "A", "a.lgd"), ("b", "B", "b.lgd"), extra=QUESTION) + "## Body\n"
     files = {"a.lgd": "## P\n\n### R\n\n#### X {when=opt}\n\n##### Fee {#fee}\n",

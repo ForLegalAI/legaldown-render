@@ -409,7 +409,8 @@ class Resolver:
         self.attached: dict[str, list[_Attached]] = {}
         self._part_names: list[str] = []
         self.attachment_anchors: dict[int, str | None] = {}
-        # What _clashes looks through, by part of the document and designation, and the parts of each title.
+        # What _clashes looks through, by part of the document and designation, and the parts of each title, None until
+        # it can be asked (see _gather_titles).
         self._pools: dict[tuple[tuple[int, ...], str], _Pool] = {}
         self._same_title: dict[str, list[int]] | None = None
 
@@ -437,8 +438,7 @@ class Resolver:
                 sections, preambles = self._structure_all(designations)
         self._section_texts = [section.designation or "" for section in sections]
         self._stage = _FINAL
-        # A title read in an earlier pass may have filled these before every unit was known.
-        self._pools, self._same_title = {}, None
+        self._gather_titles()
         resolve = self._resolve_inlines
         # In document order, so that the first of several definitions of a
         # term is the one that keeps its anchor.
@@ -1432,6 +1432,18 @@ class Resolver:
             self._limited = self._limited or limited
         return text
 
+    def _gather_titles(self) -> None:
+        """Work out the title of every part as a reference shows it, before any reference is resolved for good: each on its
+        own, not inside another that is still being worked out. No reference is ambiguous until the titles are known, so
+        what is wrong with one in a title is said where that is read again: as the heading of its attachment, or for a
+        link to an attachment (whose text is worked out anew for that) that is not shown."""
+        same_title: dict[str, list[int]] = {}
+        if len(self.scopes) > 1:
+            for number in range(len(self.scopes)):
+                same_title.setdefault(self._scope_title(number), []).append(number)
+            self._titles_kept = {key: text for key, text in self._titles_kept.items() if key[1] == _TITLE}
+        self._same_title = same_title
+
     def _cut_text(self, text: str) -> str:
         """*text*, a heading's designation, as a reference shows it: at most
         its first :data:`_MAX_DESIGNATION_TEXT` characters, so that a heading
@@ -1473,17 +1485,13 @@ class Resolver:
         (§15.4), but where the reference itself stands is not considered."""
         slot, designation = target.slot, target.designation
         assert slot is not None
+        if self._same_title is None:
+            return []
         opening = target.section_index is None
         parts = [self._space(target.scope, opening)]
         if target.scope != self._reader and self._reader != _TITLE and (self.restart or opening):
-            if self._same_title is None:
-                self._same_title = {}
-                for number in range(len(self.scopes)):
-                    self._same_title.setdefault(self._scope_title(number), []).append(number)
             title = self._scope_title(target.scope)
-            # While the titles are being gathered, one that refers to an attachment itself does not know them all: it is
-            # read again where it stands.
-            parts = [*parts, *self._same_title.get(title, ())]
+            parts = [*parts, *self._same_title[title]]
             if not title:  # nothing says that the number is not one of the reference's own part (see _scoped)
                 parts.append(self._space(self._reader, opening))
             parts = sorted(set(parts))
