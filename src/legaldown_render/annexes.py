@@ -25,7 +25,17 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 import yaml
-from legaldown import Diagnostic, Document, LoadFile, PlacedMarker, Section, ValidationResult, parse, validate
+from legaldown import (
+    Attachment,
+    Diagnostic,
+    Document,
+    LoadFile,
+    PlacedMarker,
+    Section,
+    ValidationResult,
+    parse,
+    validate,
+)
 
 from .build import normalize_source
 from .diagnostics import key_line
@@ -88,6 +98,16 @@ def annex_path(file: str) -> str:
     return posixpath.normpath(file.strip()) if file.strip() else ""
 
 
+def shown(attachment: Attachment, path: str) -> str:
+    """*attachment* and the *path* of its file, for a message."""
+    return f"Attachment '{printable(attachment.id)}' file '{printable(path)}'"
+
+
+def excess(name: str) -> str:
+    """What is said of *name* (:func:`shown`), a file past :data:`MAX_ANNEX_TEXT`."""
+    return f"{name} is not rendered: with it the attachments would hold more than {MAX_ANNEX_TEXT} characters together."
+
+
 @dataclass(frozen=True, slots=True)
 class Annex:
     """One attachment whose file is drawn."""
@@ -135,19 +155,18 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
         if path not in reader.texts:
             continue
         text = reader.texts[path]
-        shown = f"Attachment '{printable(attachment.id)}' file '{printable(path)}'"
+        name = shown(attachment, path)
         if path in reader.excess:
             refused[index] = path
-            report("render-not-processed", "warning", f"{shown} is not rendered: with it the attachments would hold "
-                                                      f"more than {MAX_ANNEX_TEXT} characters together.", index)
+            report("render-not-processed", "warning", excess(name), index)
             continue
         if text is None:
             refused[index] = path
-            report("attachment-file-missing", "error", f"{shown} does not exist or cannot be read (§16.10).", index)
+            report("attachment-file-missing", "error", f"{name} does not exist or cannot be read (§16.10).", index)
             continue
         if path in unusable:
             refused[index] = path
-            report("render-not-processed", "warning", f"{shown} is not a LegalDown attachment file (§12.4) and is not "
+            report("render-not-processed", "warning", f"{name} is not a LegalDown attachment file (§12.4) and is not "
                                                       "rendered.", index)
             continue
         if path not in parsed:
@@ -158,7 +177,7 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
         annex = parsed[path]
         if annex is None:
             refused[index] = path
-            report("render-not-processed", "warning", f"{shown} cannot be parsed and is not rendered.", index)
+            report("render-not-processed", "warning", f"{name} cannot be parsed and is not rendered.", index)
             continue
         drawn[index] = Annex(path, annex)
     if not drawn:
@@ -201,6 +220,8 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
         # Its shallowest heading is right under the attachment, whatever level it was written at.
         shift = top + 1 - min((section.level for section in annex.document.sections), default=top + 1)
         sections += [replace(section, level=section.level + shift) for section in annex.document.sections]
+    # Without the attachments, which play no part in it and would be gone through again for every file.
+    alone = replace(document.metadata, attachments=[])
     index_of = validate(replace(document, preamble=preamble, sections=sections, path=None)).index
     identifiers = [section.identifier for section in index_of.sections]
     markers: dict[int | None, list[PlacedMarker]] = {}
@@ -211,7 +232,7 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
     out: dict[int, Annex] = {}
     for index, annex in drawn.items():
         if annex.path not in numbers:
-            own = validate(replace(annex.document, metadata=document.metadata, path=None)).index
+            own = validate(replace(annex.document, metadata=alone, path=None)).index
             numbers[annex.path] = tuple(section.number for section in own.sections)
         opening, block = openings[index]
         first, count = firsts[index], len(annex.document.sections)

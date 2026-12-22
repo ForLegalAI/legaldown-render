@@ -65,9 +65,10 @@ from legaldown.grammar import (
 )
 from legaldown.syntax import Directive
 
-from ..annexes import Annexes
-from ..build import build_annex, plain_inlines
+from ..annexes import Annexes, shown
+from ..build import MAX_NESTING, build_annex, plain_inlines
 from ..diagnostics import KeyLines, covered_by, located, record
+from ..errors import DocumentError
 from ..style import Style, effective_labels
 from ..style.model import LevelFormat, blank_has_fields, fill_blank
 from ..tree import (
@@ -173,6 +174,9 @@ _TERM_TEXTS_PER_TERM = 32
 
 #: ``Resolver._reader`` while the title of the document or an attachment is worked out as references into it show it.
 _TITLE = -1
+
+#: How many titles of attachments are worked out inside one another (``Resolver._titled``).
+_MAX_TITLE_DEPTH = 8
 
 #: What a text that is shown in several places may depend on (``Resolver._depends``): the part of the document it is
 #: read in, since a reference into another names that, and when it is read, since an identifier may name one unit under
@@ -323,7 +327,10 @@ class Resolver:
         self._depends = 0
         self._section_scopes: list[int] = []
         self._starts: dict[int, int] = {}  # the first number of each attachment's sections (AttachmentPart.start)
-        self._scope_titles: dict[tuple[int, int], str] = {}
+        # The titles shown elsewhere, by attachment, reader and stage, and those to forget (see _titled).
+        self._titles_kept: dict[tuple[int | None, int, int], str] = {}
+        self._titles_cut: list[tuple[int | None, int, int]] = []
+        self._titles_open = 0
         self.restart = style.attachments.numbering == "restart"
         # The directory of the document relative to the document root (§2.3),
         # or None when there is no root: the containment rule is then not checked.
@@ -488,8 +495,19 @@ class Resolver:
         index = self.result.index
         parts = [_Scope(self.tree.preamble, self.tree.sections, tuple(s.number for s in index.sections))]
         for at, annex in sorted(self.annexes.drawn.items()):
-            preamble, sections = build_annex(annex.document, annex.markers, annex.identifiers,
-                                             language=self.tree.language, file=annex.path)
+            try:
+                preamble, sections = build_annex(annex.document, annex.markers, annex.identifiers,
+                                                 language=self.tree.language, file=annex.path)
+            except DocumentError:
+                # It nests too deeply, which stops only the file it is in.
+                self.annexes = replace(
+                    self.annexes, drawn={n: other for n, other in self.annexes.drawn.items() if n != at},
+                    refused={**self.annexes.refused, at: annex.path})
+                with self._at(self.key_line("attachments", at, "file")):
+                    self._warn("render-not-processed",
+                               f"{shown(self.metadata.attachments[at], annex.path)} is not rendered: it nests lists, "
+                               f"quotes, and inline formatting more than {MAX_NESTING} levels deep.")
+                continue
             parts.append(_Scope(preamble, sections, annex.numbers, at,
                                 self._presence(self.metadata.attachments[at].when), annex.path.rpartition("/")[0]))
         starts = accumulate((len(part.sections) for part in parts), initial=0)
@@ -650,6 +668,8 @@ class Resolver:
         try:
             for index in range(len(sections)):
                 self._designation(index)
+                while self._titles_cut:
+                    self._titles_kept.pop(self._titles_cut.pop(), None)
         finally:
             self._stage = _EARLY
             self.diagnostics[:] = kept  # a repeat may also have lowered the line of one
@@ -749,7 +769,7 @@ class Resolver:
         """The *attachment* declared at *index*, with its resolved *content* when that is shown."""
         preamble, sections = content or (attachment.preamble, ())
         with self._at(self.key_line("attachments", index, "title")), \
-                self._present(self._presence(self.metadata.attachments[index].when)):
+                self._in(0, when=self._presence(self.metadata.attachments[index].when)):
             return replace(attachment, title=self._resolve_inlines(attachment.title), preamble=preamble,
                            sections=sections, start=self._starts.get(index, 1))
 
@@ -1368,23 +1388,44 @@ class Resolver:
     def _scope_title(self, scope: int) -> str:
         """The title of a part of the document as a reference into it shows it: the attachment's or the document's, its
         blanks filled in, on one line, at most :data:`_MAX_DESIGNATION_TEXT` characters of it."""
-        key = scope, self._stage
-        known = self._scope_titles.get(key)
-        if known is None:
-            at = self.scopes[scope].attachment
-            # What the title reads as inside itself, through a reference in it to what only the title names.
-            self._scope_titles[key] = "" if at is None else self.metadata.attachments[at].id
-            with self._in(0, reader=_TITLE, when=self.scopes[scope].presence):
-                if at is None:
-                    text = self._plain_value(self.metadata.title, "title")
-                else:
-                    attachment = self.metadata.attachments[at]
-                    text = self._plain_value(attachment.title or attachment.id, "attachments", at, "title")
-            known = " ".join(text.split())
-            if len(known) > _MAX_DESIGNATION_TEXT:
-                known = known[:_MAX_DESIGNATION_TEXT].rstrip() + "\u2026"
-            self._scope_titles[key] = known
-        return known
+        at = self.scopes[scope].attachment
+        if at is None:
+            return self._titled(None, _TITLE, "", self.metadata.title, "title")
+        attachment = self.metadata.attachments[at]
+        return self._titled(at, _TITLE, attachment.id, attachment.title or attachment.id, "attachments", at, "title")
+
+    def _titled(self, at: int | None, reader: int, own: str, title: str, *key: Any) -> str:
+        """The *title* of the attachment at index *at*, or of the document, as *reader* sees it; *key* is its place in
+        the frontmatter. It is worked out once, with no term open whatever term's text asks for it first, and reads
+        *own* inside itself, and past :data:`_MAX_TITLE_DEPTH` titles that each name the next. What a heading being
+        designated cuts short (:meth:`_designation`) is forgotten when that is done."""
+        kept = at, reader, self._stage
+        known = self._titles_kept.get(kept)
+        if known is not None:
+            return known
+        if self._titles_open >= _MAX_TITLE_DEPTH:
+            return own
+        self._titles_kept[kept] = own
+        state = self._terms_open, self._seen, self._cut, self._depends, self._nest_base
+        self._terms_open, self._seen, self._cut = [], set(), set()
+        cycles, limited, self._limited = len(self._cycles), self._limited, False
+        self._titles_open += 1
+        try:
+            with self._in(0, reader=reader, when=self._presence(self.metadata.attachments[at].when)
+                          if at is not None else ALWAYS):
+                text = self._plain_value(title, *key)
+            if reader == _TITLE:
+                text = " ".join(text.split())
+                if len(text) > _MAX_DESIGNATION_TEXT:
+                    text = text[:_MAX_DESIGNATION_TEXT].rstrip() + "\u2026"
+            self._titles_kept[kept] = text
+        finally:
+            self._titles_open -= 1
+            self._terms_open, self._seen, self._cut, self._depends, self._nest_base = state
+            if len(self._cycles) != cycles or self._limited:
+                self._titles_cut.append(kept)
+            self._limited = self._limited or limited
+        return text
 
     def _cut_text(self, text: str) -> str:
         """*text*, a heading's designation, as a reference shows it: at most
@@ -1756,8 +1797,8 @@ class Resolver:
                     href = None
         text = directive.params.get("label")
         if not text:
-            with self._present(self._presence(self.metadata.attachments[index].when) if index is not None else ALWAYS):
-                text = self._plain_value(title, *key)
+            # As the attachment's own heading reads, wherever this stands (see _resolve_attachment).
+            text = self._titled(index, 0, attachment_id, title, *key) if index is not None else title
         return Value("attach", text, href)
 
     def _choose(self, directive: Directive, question_id: str) -> Inline:

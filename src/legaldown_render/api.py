@@ -21,7 +21,7 @@ from typing import Any
 import yaml
 from legaldown import AssemblyError, Diagnostic, Document, LoadFile, ValidationResult, parse, parse_template, validate
 
-from .annexes import Annexes, AnnexReader, annex_path, read_annexes
+from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes, shown
 from .build import build_tree, normalize_source
 from .diagnostics import by_line, key_line, repeats
 from .errors import DocumentError, OptionsError, RenderRefused, StyleError
@@ -283,8 +283,16 @@ def _assemble(source: str, answers: Mapping[str, Any], filename: str,
     translations, and LegalDown attachments without *resolve*; §17.6)."""
     template = _parse(source, filename)
     reader = AnnexReader(resolve, template) if resolve is not None else None
-    findings = _named(AnnexReader.own(validate(template, resolve=reader).diagnostics) if reader is not None
-                      else validate(template).diagnostics, filename)
+    checked = validate(template, resolve=reader).diagnostics
+    findings = _named(checked if reader is None else AnnexReader.own(checked), filename)
+    if reader is not None and reader.excess:
+        # Refused as such: the assembler would only find the file missing. All the template's attachments count, since
+        # all of them are validated, whichever the answers keep.
+        over = [Diagnostic(rule="render-not-processed", level="error", message=excess(shown(attachment, path)),
+                           file=filename, line=key_line(template, "attachments", index, "file"))
+                for index, attachment in enumerate(template.metadata.attachments)
+                if (path := annex_path(attachment.file)) in reader.excess]
+        raise RenderRefused([*over, *findings], "Assembly refused: the template's attachments hold too much text.")
     errors = sum(1 for d in findings if d.level == "error")
     if errors:
         raise RenderRefused(findings, f"Assembly refused: the template has {errors} error(s), "

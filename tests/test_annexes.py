@@ -22,11 +22,20 @@ from legaldown import file_loader, parse, validate
 from test_docx_acceptance import STYLES, Shown, check
 from test_docx_plan import VARIANTS, assert_planned_as_resolved
 
-from legaldown_render import OptionsError, RenderOptions, RenderRefused, StyleError, render
+from legaldown_render import DocumentError, OptionsError, RenderOptions, RenderRefused, StyleError, render
 from legaldown_render.annexes import AnnexReader, read_annexes
 from legaldown_render.resolve.docx_plan import plan_docx
 from legaldown_render.resolve.resolver import Resolver
-from legaldown_render.tree import CrossRef, Link, TermRef, Value, assert_resolved, iter_tree_inlines, tree_anchors
+from legaldown_render.tree import (
+    CrossRef,
+    Link,
+    TermRef,
+    Value,
+    assert_resolved,
+    iter_tree_inlines,
+    plain_text,
+    tree_anchors,
+)
 
 ANNEXES = (DOCUMENTS / "annexes.lgd").read_text(encoding="utf-8")
 READ = file_loader(DOCUMENTS)
@@ -385,6 +394,70 @@ def test_a_file_past_the_limit_is_not_given_to_the_validator(monkeypatch: pytest
     monkeypatch.setattr("legaldown_render.annexes.MAX_ANNEX_TEXT", 1000)
     result = made(ONE + "# One\n\n{{ref: p}}\n", {"a.lgd": "## P {#p}\n\n" + "x" * 1000})
     assert found(result, "ref-broken") and "[BROKEN REF: p]" in result.output
+
+
+def test_a_title_reads_whole_whatever_asks_for_it_first() -> None:
+    source = front(("a", "On the {{term: t}}", "a.lgd"), ("b", "Annex B", "b.lgd"))
+    source += '# S {#s}\n\nThe "Deal of {{ref: s}}" {{def: t}}.\n'
+    files = {"a.lgd": "## X {#x}\n\nThe {{term: t}}.\n", "b.lgd": "## Y\n\nSee {{ref: x}}.\n"}
+    output = made(source, files).output
+    assert "On the Deal of 1" in output and "See On the Deal of 1, 1." in output and "On the t" not in output
+
+
+@pytest.mark.parametrize("overrides", [{}, CONTINUE, NONE])
+def test_a_link_to_an_attachment_reads_as_its_heading(overrides: dict) -> None:
+    source = front(("a", "Annex to {{ref: s}} and {{ref: y}}", "a.lgd"), ("b", "Annex B by {{ref: y}}", "b.lgd"))
+    source += "# S {#s}\n\n{{attach: a}} {{attach: b}}\n"
+    files = {"a.lgd": "## X {#x}\n\n{{attach: a}} {{attach: b}}\n", "b.lgd": "## Y {#y}\n\n{{attach: a}} {{attach: b}}\n"}
+    tree = made(source, files, overrides=overrides).tree
+    titles = [plain_text(attachment.title) for attachment in tree.attachments]
+    assert [v.text for v in iter_tree_inlines(tree) if isinstance(v, Value) and v.kind == "attach"] == titles * 3
+
+
+def test_titles_that_name_one_attachment_through_the_next_end() -> None:
+    count = 400
+    source = front(*((f"a{n}", f"T{n} {{{{ref: o{n + 1}}}}}", f"{n}.lgd") for n in range(count)),
+                   (f"a{count}", "Last", f"{count}.lgd")) + "# One\n\n{{ref: o0}}\n"
+    files = {f"{n}.lgd": f"text {{#o{n}}}\n" for n in range(count + 1)}
+    assert "T0 T1 T2" in made(source, files).output
+
+
+def test_attachment_titles_that_link_to_each_other_end() -> None:
+    """Without a reader too: each title is worked out once, and reads as its id inside itself."""
+    source = front(("a", "X {{attach: a}}", "a.pdf"), ("b", "Y {{attach: c}}", "b.pdf"), ("c", "Z {{attach: b}}", "c.pdf"))
+    assert "see Y Z b" in render(source + "# One\n\nsee {{attach: b}} {{attach: a}}\n", format="text").output
+    many = [(f"a{n}", f"X {{{{attach: a{n + 1}}}}} {{{{attach: a{n + 1}}}}}", f"a{n}.pdf") for n in range(60)]
+    assert "X X" in render(front(*many, ("a60", "Z", "z.pdf")) + "# One\n", format="text").output
+
+
+def test_an_attachment_nested_too_deeply_stops_only_itself() -> None:
+    deep = "## P {#p}\n\n" + "*a **b " * 60 + "x" + "** c*" * 60 + "\n"
+    with pytest.raises(DocumentError):
+        render("# B\n\n" + deep.split("\n\n")[1])
+    result = made(TWO + "# One\n\n{{ref: q}}\n", {"a.lgd": deep, "b.lgd": "## Q {#q}\n"})
+    assert "[NOT PROCESSED: attachment a.lgd]" in result.output and "Annex B, 1" in result.output
+    finding, = found(result, "render-not-processed")
+    assert "levels deep" in finding.message and finding.file == "main.lgd" and finding.line
+
+
+def test_a_template_with_too_much_attachment_text_is_refused_as_such(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("legaldown_render.annexes.MAX_ANNEX_TEXT", 30)
+    source = front(("a", "Annex A", "a.lgd", "opt"), extra=QUESTION) + "# One\n"
+    with pytest.raises(RenderRefused, match="too much text") as refused:
+        made(source, {"a.lgd": "## P\n\n" + "x" * 40}, answers={"opt": True, "who": "x"})
+    first = refused.value.diagnostics[0]
+    assert first.rule == "render-not-processed" and "30 characters" in first.message and first.line
+    assert not [d for d in refused.value.diagnostics if d.rule == "attachment-file-missing"]
+
+
+def test_an_attachment_is_not_checked_against_every_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What each file's own validation is given does not grow with the number of attachments."""
+    given = []
+    real = validate
+    monkeypatch.setattr("legaldown_render.annexes.validate",
+                        lambda document: (given.append(len(document.metadata.attachments)), real(document))[1])
+    made(front(*((f"a{n}", "A", f"{n}.lgd") for n in range(5))) + "# One\n", {f"{n}.lgd": "## P\n" for n in range(5)})
+    assert sorted(given) == [0] * 5 + [5]
 
 
 def test_the_opening_of_an_annex_holds_an_anchor_only_below_a_heading() -> None:
