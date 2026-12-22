@@ -176,12 +176,13 @@ _TERM_TEXTS_PER_TERM = 32
 #: ``Resolver._reader`` while the title of the document or an attachment is worked out as references into it show it.
 _TITLE = -1
 
-#: How many titles are worked out inside one another before the innermost is worked out first (``Resolver._titled``).
-_MAX_TITLE_DEPTH = 8
+#: How many titles of attachments are worked out inside one another (``Resolver._titled``): with the terms and headings that
+#: may be open around them, as many as the Python stack has room for.
+_MAX_TITLE_DEPTH = 16
 
 #: The most work, in inline nodes and pieces of a title as written, thrown away in one document because a title has to be
-#: worked out again (``Resolver._titled``). Past it one that is reached too deep reads as its id, and
-#: ``render-title-limit`` says so: without a limit the time grows with the square of the document. No real one comes near.
+#: worked out again (``Resolver._titled``). Past it what was cut short is kept, and ``render-title-limit`` says so: without
+#: a limit the time grows with the square of the document, or worse. No real one comes near.
 _MAX_TITLE_WORK = 100_000
 
 #: ``Resolver._cut_at`` where nothing was cut short.
@@ -240,14 +241,6 @@ class _Title(NamedTuple):
     reader: int
     #: What references can be resolved from meanwhile (``Resolver._stage``).
     stage: int
-
-
-class _TitleTooDeep(Exception):
-    """*title* is inside too many other titles, or terms of theirs, to be worked out there."""
-
-    def __init__(self, title: _Title) -> None:
-        super().__init__(title)
-        self.title = title
 
 
 class _TermText(NamedTuple):
@@ -357,20 +350,17 @@ class Resolver:
         self._starts: dict[int, int] = {}  # the first number of each attachment's sections (AttachmentPart.start)
         # The titles shown elsewhere (see _titled).
         self._titles_kept: dict[_Title, str] = {}
-        # Those being worked out, or put aside for another, how many are inside one another, the innermost, and how many
-        # terms are open around it.
+        # Those being worked out, how many are inside one another, and how many terms are open around the innermost.
         self._titles_pending: dict[_Title, int] = {}
         self._titles_open = 0
-        self._title: _Title | None = None
         self._terms_below = 0
         # Titles and headings that are being worked out are counted from the outermost: the count at each open heading, and
-        # the least at which what is read since was cut short, since that one was open (0: by a limit). While
-        # designations are worked out a title is kept only if nothing outside it cut it; those that others wait for are
-        # lent to them, with that count.
+        # the least at which what is read since was cut short, since that one was open (0: by a limit).
         self._opened = 0
         self._stack_opened: list[int] = []
         self._cut_at = _UNCUT
-        self._titles_lent: dict[_Title, tuple[str, int]] = {}
+        # The ids of the references the validator reports as broken, once asked for (see _ref).
+        self._reported_broken: frozenset[str] | None = None
         # The work done on titles, that thrown away, and whether one was left short for it.
         self._title_nodes = self._title_waste = 0
         self._titles_short = False
@@ -794,6 +784,7 @@ class Resolver:
             # Not kept: it is worked out afresh where no such term is open. The
             # heading reads through itself by way of the term, a circle.
             self._cycles.append(index)
+            self._cut_at = 0  # so that no title that reads this is kept either
             return text
         self._memo[index] = text
         return text
@@ -1397,11 +1388,14 @@ class Resolver:
     def _ref(self, directive: Directive, target_id: str) -> Inline:
         target = self._target(target_id)
         if target is None:
-            if self._stage == _FINAL and self.annexes.drawn and not any(
-                    d.rule.startswith("ref-") and target_id in d.message for d in self.result.diagnostics):
-                # The validator finds it in a file that is included as well as attached: an include is not rendered.
-                record(self._found("ref-broken", "error", f"Broken section reference: '{printable(target_id)}'."),
-                       self.diagnostics)
+            if self._stage == _FINAL and self.annexes.drawn and target_id not in self.attached:
+                if self._reported_broken is None:
+                    self._reported_broken = frozenset(d.message.partition("'")[2].rpartition("'")[0]
+                                                      for d in self.result.diagnostics if d.rule == "ref-broken")
+                if target_id not in self._reported_broken:
+                    # The validator finds it in a file that is included as well as attached: an include is not rendered.
+                    record(self._found("ref-broken", "error", f"Broken section reference: '{printable(target_id)}'."),
+                           self.diagnostics)
             return FailureMarker(f"[BROKEN REF: {target_id}]")
         if self._stage == _DESIGNATING:
             # Only the text matters: what is wrong with the reference is
@@ -1461,20 +1455,14 @@ class Resolver:
     def _titled(self, title: _Title) -> str:
         """The text of *title*, worked out once.
 
-        A title may show others, through ``{{attach:}}``, ``{{ref:}}`` or a term, and what each reads as must not depend on
-        which was asked for first. So only the first title of a chain is worked out where it is asked for: one that is
-        reached too deep inside others (:class:`_TitleTooDeep`) puts those aside until it is known itself, and they are
-        begun again. Under the ``none`` scheme one that refers to a heading that is being designated is cut short there
-        (:meth:`_designation`), and is worked out again elsewhere. Either is work done again, up to
-        :data:`_MAX_TITLE_WORK`. A title that shows itself reads as its id there, and ``render-title-cycle`` says so, unless
-        a heading is what closes the circle: that is the heading's to cut and report."""
+        A title may show others, through ``{{attach:}}``, ``{{ref:}}`` or a term, up to :data:`_MAX_TITLE_DEPTH` inside one
+        another; past that one reads as its id, and ``render-title-limit`` says so. So does a title that shows itself, and
+        ``render-title-cycle`` says so, unless a heading is what closes the circle: under the ``none`` scheme that is the
+        heading's to cut and report (:meth:`_designation`). What a title reads where something outside it cuts it (a heading,
+        or its place in a chain too long) is not kept, up to :data:`_MAX_TITLE_WORK`: it is worked out again elsewhere."""
         known = self._titles_kept.get(title)
         if known is not None:
             return known
-        if title in self._titles_lent:
-            text, cut_at = self._titles_lent[title]
-            self._cut_at = min(self._cut_at, cut_at)
-            return text
         opened = self._titles_pending.get(title)
         if opened is not None and not (self._stack_opened and self._stack_opened[-1] > opened):
             if self._stage == _FINAL and title.attachment is not None:
@@ -1485,34 +1473,9 @@ class Resolver:
             self._cut_at = min(self._cut_at, opened)
             return self._title_source(title)[0]
         if self._titles_open >= _MAX_TITLE_DEPTH:
-            if self._title_waste < _MAX_TITLE_WORK:
-                raise _TitleTooDeep(title)
             self._titles_short, self._cut_at = True, 0
             return self._title_source(title)[0]
-        if self._titles_open:
-            return self._title_worked_out(title)
-        waiting, opened = [title], self._opened
-        try:
-            while True:
-                before = self._title_nodes
-                try:
-                    text = self._title_worked_out(waiting[-1], lend=len(waiting) > 1)
-                except _TitleTooDeep as deeper:
-                    self._title_waste += self._title_nodes - before
-                    if deeper.title in waiting:
-                        self._title_waste = _MAX_TITLE_WORK  # it waits for itself, by way of headings
-                    self._opened += 1
-                    self._titles_pending[waiting[-1]] = self._opened
-                    waiting.append(deeper.title)
-                    continue
-                waiting.pop()
-                if not waiting:
-                    return text
-                self._titles_pending.pop(waiting[-1], None)
-                self._opened -= 1
-        finally:
-            self._opened = opened
-            self._titles_lent.clear()
+        return self._title_worked_out(title)
 
     def _title_source(self, title: _Title) -> tuple[str, str, tuple[Any, ...]]:
         """What *title* reads inside itself, the title as written, and its place in the frontmatter."""
@@ -1522,16 +1485,15 @@ class Resolver:
         attachment = self.metadata.attachments[at]
         return attachment.id, attachment.title or attachment.id, ("attachments", at, "title")
 
-    def _title_worked_out(self, title: _Title, *, lend: bool = False) -> str:
+    def _title_worked_out(self, title: _Title) -> str:
         """The text of *title*, with no term open: what a term's text asks for is the whole title. How deep it is inside
-        terms and titles still counts (``_terms_below``). It is kept, or if something outside it cut it short while
-        designations are worked out, lent to the titles that wait for it, if *lend*."""
+        terms still counts (``_terms_below``)."""
         at = title.attachment
         _, written, key = self._title_source(title)
-        state = self._terms_open, self._seen, self._cut, self._depends, self._terms_below, self._title
+        state = self._terms_open, self._seen, self._cut, self._depends, self._terms_below
         pending, cut_at, before = self._titles_pending.get(title), self._cut_at, self._title_nodes
         self._terms_below += len(self._terms_open)
-        self._terms_open, self._seen, self._cut, self._title = [], set(), set(), title
+        self._terms_open, self._seen, self._cut = [], set(), set()
         self._titles_open += 1
         self._opened += 1
         self._title_nodes += 1 + len(written) // 16
@@ -1549,16 +1511,14 @@ class Resolver:
                             self._warn("render-title-limit",
                                        f"A reference that shows the title '{printable(text[:40])}...' shows only its first "
                                        f"{_MAX_DESIGNATION_TEXT} characters.")
-            cut = self._cut_at < self._opened
-            if cut and self._stage == _DESIGNATING:
-                self._title_waste += self._title_nodes - before
-                if lend:
-                    self._titles_lent[title] = text, self._cut_at
-            if not cut or self._stage != _DESIGNATING or self._title_waste >= _MAX_TITLE_WORK:
-                self._titles_kept[title] = text
-                self._titles_short = self._titles_short or (cut and self._stage == _DESIGNATING)
-            if cut:
+            if self._cut_at < self._opened:
                 cut_at = min(cut_at, self._cut_at)
+                if self._stage == _DESIGNATING or (self._cut_at == 0 and self._titles_open > 1):
+                    self._title_waste += self._title_nodes - before
+                    if self._title_waste < _MAX_TITLE_WORK:
+                        return text
+                    self._titles_short = True
+            self._titles_kept[title] = text
         finally:
             if pending is None:
                 del self._titles_pending[title]
@@ -1567,7 +1527,7 @@ class Resolver:
             self._titles_open -= 1
             self._opened -= 1
             self._cut_at = cut_at
-            self._terms_open, self._seen, self._cut, self._depends, self._terms_below, self._title = state
+            self._terms_open, self._seen, self._cut, self._depends, self._terms_below = state
         return text
 
     def _gather_titles(self, shown: Iterable[int]) -> None:
@@ -1795,9 +1755,6 @@ class Resolver:
         repeat = bool(cache.get(key))
         depth = self._terms_below + len(self._terms_open)
         too_nested = self._nest - self._nest_base >= _MAX_NEST and (depth or self._stage == _DESIGNATING)
-        if (depth >= _MAX_TERM_DEPTH or too_nested) and self._titles_open > 1 and self._title is not None \
-                and self._title_waste < _MAX_TITLE_WORK:
-            raise _TitleTooDeep(self._title)  # for being inside others: on its own it may read in full
         if depth >= _MAX_TERM_DEPTH or too_nested or (repeat and self._term_work >= _MAX_TERM_WORK):
             # Terms that refer to each other this deeply or this often are
             # not resolved further: like a cut, the reference shows its label

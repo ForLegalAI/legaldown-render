@@ -490,45 +490,27 @@ def test_attachment_titles_that_link_to_each_other_end() -> None:
     assert "X X" in render(front(*many, ("a60", "Z", "z.pdf")) + "# One\n", format="text").output
 
 
-@pytest.mark.parametrize("body", ["{{attach: a0}}\n\n{{attach: a15}}", "{{attach: a15}}\n\n{{attach: a0}}"])
-def test_a_long_chain_of_titles_reads_in_full(body: str) -> None:
-    source = front(*((f"a{n}", f"T{n} {{{{attach: a{n + 1}}}}}", "x.pdf") for n in range(30)), ("a30", "end", "x.pdf"))
+@pytest.mark.parametrize("body", ["{{attach: a0}}\n\n{{attach: a9}}", "{{attach: a9}}\n\n{{attach: a0}}"])
+@pytest.mark.parametrize("length", [15, 16, 30])
+def test_a_chain_of_titles_reads_in_full_up_to_a_limit(body: str, length: int) -> None:
+    source = front(*((f"a{n}", f"T{n} {{{{attach: a{n + 1}}}}}", "x.pdf") for n in range(length)),
+                   (f"a{length}", "end", "x.pdf"))
     result = render(source + f"# One\n\n{body}\n", format="text")
-    whole = [" ".join([*(f"T{n}" for n in range(first, 30)), "end"]) for first in range(31)]
+    whole = [" ".join([*(f"T{n}" for n in range(first, length)), "end"]) for first in range(length + 1)]
     output = result.output.splitlines()
-    assert output.count(whole[0]) == 2 and output.count(whole[15]) == 2 and all(line in output for line in whole)
-    assert not [d for d in result.diagnostics if d.rule.startswith(("render-title", "render-term"))]
+    assert (output.count(whole[0]) == 2) is (length < 16) is not bool(found(result, "render-title-limit"))
+    assert all(line in output for line in whole[-16:])
 
 
 def test_terms_and_titles_inside_one_another_do_not_exhaust_the_stack() -> None:
     """A limit on open terms that began again in every title would be no limit."""
-    source = front(*((f"a{k}", f"{{{{term: t{k}x0}}}}", f"a{k}.pdf") for k in range(8)), ("a8", "end", "z.pdf")) + "# One\n\n"
-    for k in range(8):
+    source = front(*((f"a{k}", f"{{{{term: t{k}x0}}}}", f"a{k}.pdf") for k in range(12)), ("a12", "end", "z.pdf")) + "# One\n\n"
+    for k in range(12):
         for n in range(31):
             inner = f"{{{{term: t{k}x{n + 1}}}}}" if n < 30 else f"{{{{attach: a{k + 1}}}}}"
             source += f'"T {inner}" {{{{def: t{k}x{n}}}}}\n\n'
     result = render(source, format="text", untrusted=True, document_root=".")
-    assert "T " * 31 * 8 + "end" in result.output and not found(result, "render-term-limit")
-
-
-def test_titles_begun_again_cost_no_more_than_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each leaf is first met too deep, which begins the long title again."""
-    count = 0
-    work = Resolver._resolve_inline
-
-    def counted(self: Resolver, inline: Any) -> Any:
-        nonlocal count
-        count += 1
-        return work(self, inline)
-
-    monkeypatch.setattr(Resolver, "_resolve_inline", counted)
-    size = 1500
-    source = front(("c0", "{{attach: x}}" * size + "{{attach: c1}}", "x.pdf"),
-                   *((f"c{n}", f"{{{{attach: c{n + 1}}}}}", "x.pdf") for n in range(1, 7)),
-                   ("c7", "".join(f"{{{{attach: l{n}}}}}" for n in range(size)), "x.pdf"), ("x", "X", "x.pdf"),
-                   *((f"l{n}", f"L{n}", "x.pdf") for n in range(size)))
-    result = render(source + "# One\n", format="text")
-    assert count < 200_000 and any("too deeply" in d.message for d in found(result, "render-title-limit"))
+    assert "T " * 31 in result.output and found(result, "render-term-limit")
 
 
 def test_a_title_left_short_is_reported_whenever_it_was_read() -> None:
@@ -571,6 +553,27 @@ def test_a_heading_that_shows_a_title_with_a_reference_is_referred_to_as_it_read
     result = render(source + "# Services in {{attach: s}} {#services}\n\n# Fees {#fees}\n\nSee {{ref: services}}.\n",
                     format="text", overrides=NONE)
     assert "See Services in Schedule to Fees." in result.output and "BROKEN" not in result.output
+
+
+@pytest.mark.parametrize("titles", [6, 8, 9, 12, 20])
+def test_a_circle_through_many_titles_and_a_heading(titles: int) -> None:
+    source = front(*((f"a{n}", f"A{n} {{{{attach: a{n + 1}}}}}", "x.pdf") for n in range(titles - 1)),
+                   (f"a{titles - 1}", "last {{ref: h}}", "x.pdf"),
+                   *((f"b{n}", f"B{n} {{{{attach: b{n + 1}}}}}", "x.pdf") for n in range(12)), ("b12", "end", "x.pdf"))
+    result = render(source + "# K {{attach: a0}}\n\n# H {{attach: a0}} {#h}\n\n# M {{attach: b0}} {#m}\n\n"
+                    "See {{ref: h}}.\n\nSee {{ref: m}} and {{attach: b0}}.\n", format="text", overrides=NONE)
+    whole = " ".join(f"A{n}" for n in range(titles - 1)) + " last"
+    other = " ".join(f"B{n}" for n in range(12)) + " end"
+    assert f"See H {whole} H" in result.output or found(result, "render-title-limit")
+    assert f"See M {other} and {other}." in result.output
+    # The titles are read twice around the circle.
+    assert found(result, "render-title-limit" if titles > 8 else "render-designation-cycle")
+
+
+def test_a_heading_with_the_id_of_its_attachment_keeps_it() -> None:
+    result = made(front(("pricing", "Prices", "p.lgd")) + "# One\n\n{{ref: pricing}}\n",
+                  {"p.lgd": "## Rates {#pricing}\n\n{{ref: pricing}}\n"})
+    assert "BROKEN" not in result.output and not found(result, "ref-broken")
 
 
 def test_a_title_that_reads_a_cut_one_is_not_kept() -> None:

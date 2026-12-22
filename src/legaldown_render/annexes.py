@@ -248,9 +248,9 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
         else:
             openings[index] = None, len(preamble)
             preamble += annex.document.preamble
-        # An attachment without an id (an Error) has one here that nothing can refer to: without any, the validator would
-        # make one of its title, and take it from a heading.
-        sections.append(Section(level=1, title=attachment.title, identifier=attachment.id or f"ld:{index}",
+        # Its id is one that nothing can refer to: without any, the validator would make one of the title, and take it from
+        # a heading, as that of the attachment would be taken from a heading with the same (an Error).
+        sections.append(Section(level=1, title=attachment.title, identifier=f"ld:{index}",
                                 condition=attachment.when, blocks=annex.document.preamble if headed else []))
         headed = headed or bool(annex.document.sections)
         firsts[index] = len(sections)
