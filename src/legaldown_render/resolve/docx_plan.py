@@ -529,18 +529,21 @@ def _components(successors: Mapping[str, Sequence[str]]) -> tuple[dict[str, int]
 def titles_that_lead_back(tree: RenderTree) -> frozenset[str]:
     """The anchors of the attachments whose title leads back to itself, through links to attachments in titles and, under
     the ``none`` scheme, references to headings, which return their text. A field for such a title would stand inside
-    the bookmark it points at (see :meth:`_Planner.cyclic_titles`), so a link to it is written without one."""
+    the bookmark it points at (see :meth:`_Planner.cyclic_titles`), so a link to it is written without one. A link that shows
+    another text than the title, or stands in a link, is no field and leads nowhere."""
     titles = [(part.anchor, part.title) for part in tree.attachments if part.anchor]
-    known = {anchor for anchor, _ in titles}
+    known = {anchor: plain_text(title) for anchor, title in titles}
     textual = [section for section in all_sections(tree) if section.unit is not None and section.number is None]
     units = {section.unit for section in textual}
     follows: dict[str, list[str]] = {}
     for node, title in (*((f"#{anchor}", title) for anchor, title in titles),
                         *((section.unit or "", section.title) for section in textual)):
+        linked = {id(inside) for link in iter_inlines(title) if isinstance(link, Link) for inside in iter_inlines(link.children)}
         follows[node] = [
             inline.href if isinstance(inline, Value) else inline.section_unit for inline in iter_inlines(title)
-            if (isinstance(inline, Value) and inline.href and inline.href[1:] in known)
-            or (isinstance(inline, CrossRef) and inline.section_unit in units)]
+            if id(inline) not in linked and (
+                (isinstance(inline, Value) and inline.href and known.get(inline.href[1:]) == inline.text)
+                or (isinstance(inline, CrossRef) and inline.section_unit in units))]
     component, completed = _components(follows)
     return frozenset(anchor for anchor in known if len(completed[component[f"#{anchor}"]]) > 1
                      or f"#{anchor}" in follows[f"#{anchor}"])

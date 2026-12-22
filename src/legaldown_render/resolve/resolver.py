@@ -1404,11 +1404,12 @@ class Resolver:
                     record(self._found("ref-broken", "error", f"Broken section reference: '{printable(target_id)}'."),
                            self.diagnostics)
             return FailureMarker(f"[BROKEN REF: {target_id}]")
-        if self._stage == _DESIGNATING:
+        if self._stage != _FINAL:
             # Only the text matters: what is wrong with the reference is
             # reported where the heading is read again, not for a designation
             # that is still being worked out.
-            before, text, after = self._scoped(target, self._designation_of(target))
+            before, text, after = self._scoped(target, self._designation_of(target) if self._stage == _DESIGNATING else
+                                               target.designation[:_MAX_DESIGNATION_TEXT])
             return CrossRef(before + text + after, "")
         if not target.enumerated:
             reads = f"its section's designation, '{target.designation}'" if target.section_index is not None else \
@@ -1422,7 +1423,7 @@ class Resolver:
             self._warn("render-ref-ambiguous", self._ambiguity_message(target_id, target, clashes))
         designation = target.designation
         if len(designation) > _MAX_DESIGNATION_TEXT:
-            if self.textual and target.section_index is not None and self._section_texts:  # none before all are read
+            if self.textual and target.section_index is not None:
                 designation = _compose(target.parts, self._cut_text(self._section_texts[target.section_index]))
             else:
                 designation = self._cut_text(designation)

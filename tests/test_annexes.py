@@ -590,6 +590,12 @@ def test_what_is_cut_deep_inside_titles_reads_whole_elsewhere() -> None:
     assert "See Term A Term a." in render(source, format="text").output
 
 
+def test_a_reference_in_a_title_is_reported_as_it_reads_in_the_end() -> None:
+    source = front(("a", "Annex {{ref: p}}", "a.lgd")) + "# First {{ref: z}} {#f}\n\nPara. {#p}\n\n# Z {#z}\n"
+    said = found(made(source, {"a.lgd": "## H {{attach: a}}\n"}, overrides=NONE), "ref-not-enumerated")
+    assert ["'First Z'" in d.message for d in said] == [True]
+
+
 def test_a_title_that_refers_to_a_long_heading_is_read_before_all_are() -> None:
     long = "word " * 300
     source = front(("a", "Annex to {{ref: k}}", "a.lgd"))
@@ -612,6 +618,8 @@ def test_no_heading_shares_the_name_of_what_stands_for_an_attachment(name: str) 
     (("A {{ref: h}}", "B"), "H {{attach: a}}", NONE, 1),
     (("A {{ref: h}}", "B"), "H {{attach: a}}", {}, 3),
     (("A {{attach: b}}", "B"), "One", {}, 3),
+    (("A {{attach: b, label=two}}", "B {{attach: a, label=one}}"), "One", {}, 2),
+    (("A {{ref: h}}", "B"), "H [see {{attach: a}}](https://example.com)", NONE, 2),
 ])
 def test_no_field_for_a_title_stands_inside_it(titles: tuple[str, str], head: str, overrides: dict[str, Any],
                                                fields: int) -> None:
