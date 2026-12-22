@@ -159,7 +159,8 @@ class Annexes:
 def read_annexes(document: Document, result: ValidationResult, reader: AnnexReader) -> Annexes:
     """The annexes of *document*, which *result* is the validation of with *reader*. What the validator asked the
     reader for is what it takes for an annex (a LegalDown file within the document's directory); any other attachment
-    is a placeholder."""
+    is a placeholder. One that is asked for and not drawn is an Error: a part of the document is missing from the
+    output."""
     unusable = {d.file for d in result.diagnostics if d.rule in _NO_ANNEX}
     drawn: dict[int, Annex] = {}
     refused: dict[int, str] = {}
@@ -178,7 +179,7 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
         name = shown(attachment, path)
         if path in reader.excess:
             refused[index] = path
-            report("render-not-processed", "warning", excess(name), index)
+            report("render-not-processed", "error", excess(name), index)
             continue
         if text is None:
             refused[index] = path
@@ -186,7 +187,7 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
             continue
         if path in unusable:
             refused[index] = path
-            report("render-not-processed", "warning", f"{name} is not a LegalDown attachment file (§12.4) and is not "
+            report("render-not-processed", "error", f"{name} is not a LegalDown attachment file (§12.4) and is not "
                                                       "rendered.", index)
             continue
         if path not in parsed:
@@ -197,7 +198,7 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
         annex = parsed[path]
         if annex is None:
             refused[index] = path
-            report("render-not-processed", "warning", f"{name} cannot be parsed and is not rendered.", index)
+            report("render-not-processed", "error", f"{name} cannot be parsed and is not rendered.", index)
             continue
         drawn[index] = Annex(path, annex)
     if not drawn:
@@ -219,7 +220,8 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
     no heading anywhere above, it is the document's preamble, which holds no anchor (§4.4). It is put there here
     too, so that a reference the validator finds broken is broken in the output; the section of the attachment then
     begins after it."""
-    top = min((section.level for section in document.sections), default=1)
+    # Its section is at level 1 whatever level the document begins at, and its shallowest heading at level 2, so that none
+    # of its own is deeper than it was written: past level 5 the validator would lose what it is inside.
     preamble = list(document.preamble)
     sections = list(document.sections)
     #: By annex: the index of the section its opening is in, or None and the block of the preamble it starts at.
@@ -235,12 +237,11 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
             preamble += annex.document.preamble
         # An attachment without an id (an Error) has one here that nothing can refer to: without any, the validator would
         # make one of its title, and take it from a heading.
-        sections.append(Section(level=top, title=attachment.title, identifier=attachment.id or f"ld:{index}",
+        sections.append(Section(level=1, title=attachment.title, identifier=attachment.id or f"ld:{index}",
                                 condition=attachment.when, blocks=annex.document.preamble if headed else []))
         headed = headed or bool(annex.document.sections)
         firsts[index] = len(sections)
-        # Its shallowest heading is right under the attachment, whatever level it was written at.
-        shift = top + 1 - min((section.level for section in annex.document.sections), default=top + 1)
+        shift = 2 - min((section.level for section in annex.document.sections), default=2)
         sections += [replace(section, level=section.level + shift) for section in annex.document.sections]
     index_of = validate(replace(document, preamble=preamble, sections=sections, path=None)).index
     identifiers = [section.identifier for section in index_of.sections]

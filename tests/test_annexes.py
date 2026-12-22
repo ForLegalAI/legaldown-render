@@ -118,7 +118,7 @@ def test_a_file_that_is_no_attachment_file_is_marked_and_not_drawn(text: str) ->
     result = made(ONE + "# One\n", {"a.lgd": text})
     assert "[NOT PROCESSED: attachment a.lgd]" in result.output and "\n1. P" not in result.output
     [marked] = [d for d in found(result, "render-not-processed") if "attachment file" in d.message]
-    assert (marked.level, marked.file, marked.line) == ("warning", "main.lgd", 6)
+    assert (marked.level, marked.file, marked.line) == ("error", "main.lgd", 6)
     assert any(d.level == "error" and d.file == "a.lgd" for d in result.diagnostics)
 
 
@@ -413,6 +413,28 @@ def test_a_link_to_an_attachment_reads_as_its_heading(overrides: dict) -> None:
     tree = made(source, files, overrides=overrides).tree
     titles = [plain_text(attachment.title) for attachment in tree.attachments]
     assert [v.text for v in iter_tree_inlines(tree) if isinstance(v, Value) and v.kind == "attach"] == titles * 3
+
+
+def test_a_title_that_links_to_an_attachment_whose_title_refers_into_another() -> None:
+    source = front(("b", "Schedule to {{attach: a}}", "b.lgd"), ("a", "Rates under {{ref: x}}", "a.lgd"), ("c", "C", "c.lgd"))
+    files = {"a.lgd": "## A\n", "b.lgd": "## B\n", "c.lgd": "## X {#x}\n"}
+    output = made(source + "# One\n\n{{ref: x}}\n", files).output
+    assert "Schedule to Rates under C, 1" in output
+
+
+def test_a_document_that_begins_deeper_keeps_the_conditions_of_its_attachments() -> None:
+    source = front(("a", "A", "a.lgd"), ("b", "B", "b.lgd"), extra=QUESTION) + "## Body\n"
+    files = {"a.lgd": "## P\n\n### R\n\n#### X {when=opt}\n\n##### Fee {#fee}\n",
+             "b.lgd": "## P2\n\n### R2\n\n#### Y {when=!opt}\n\n##### Other\n\n##### Fee {#fee}\n\nsee {{ref: fee}}\n"}
+    assert "see 1.1.1.2" in made(source, files).output
+
+
+@pytest.mark.parametrize("text", ["## P\n" + "x\n\n" * 25_100, "## P\n\n" + "*a **b " * 60 + "x" + "** c*" * 60 + "\n"])
+def test_a_strict_render_does_not_go_on_without_an_attachment(text: str) -> None:
+    source = ONE + "# One\n\n{{attach: a}}\n"
+    assert not made(source, {"a.lgd": text}).ok
+    with pytest.raises(RenderRefused):
+        made(source, {"a.lgd": text}, strict=True)
 
 
 def test_titles_that_name_one_attachment_through_the_next_end() -> None:

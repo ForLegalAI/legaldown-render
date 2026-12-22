@@ -33,7 +33,7 @@ answered:
 3. **A file that was asked for is shown or says why not.** One that does not exist, is not an
    attachment file (frontmatter, a level 1 heading), cannot be parsed, nests too deeply, or would take
    their text past a limit (a file counts once for each declaration, and the validator is not given it
-   either) shows `[NOT PROCESSED: attachment path]` with a finding, also under
+   either) shows `[NOT PROCESSED: attachment path]` with an Error, so that `strict` refuses it, also under
    `attachments.render: omit`, which is about files that are not LegalDown.
 4. **Identifiers and markers come from a combined document**, built from the parsed files with the
    validator's public API and used for nothing else (`annexes.py`). Findings come from the one

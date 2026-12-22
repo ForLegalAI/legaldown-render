@@ -506,9 +506,10 @@ class Resolver:
                     self.annexes, drawn={n: other for n, other in self.annexes.drawn.items() if n != at},
                     refused={**self.annexes.refused, at: annex.path})
                 with self._at(self.key_line("attachments", at, "file")):
-                    self._warn("render-not-processed",
-                               f"{shown(self.metadata.attachments[at], annex.path)} is not rendered: it nests lists, "
-                               f"quotes, and inline formatting more than {MAX_NESTING} levels deep.")
+                    record(self._found(
+                        "render-not-processed", "error",
+                        f"{shown(self.metadata.attachments[at], annex.path)} is not rendered: it nests lists, quotes, "
+                        f"and inline formatting more than {MAX_NESTING} levels deep."), self.diagnostics)
                 continue
             parts.append(_Scope(preamble, sections, annex.numbers, at,
                                 self._presence(self.metadata.attachments[at].when), annex.path.rpartition("/")[0]))
@@ -1480,7 +1481,9 @@ class Resolver:
                 for number in range(len(self.scopes)):
                     self._same_title.setdefault(self._scope_title(number), []).append(number)
             title = self._scope_title(target.scope)
-            parts = [*parts, *self._same_title[title]]
+            # While the titles are being gathered, one that refers to an attachment itself does not know them all: it is
+            # read again where it stands.
+            parts = [*parts, *self._same_title.get(title, ())]
             if not title:  # nothing says that the number is not one of the reference's own part (see _scoped)
                 parts.append(self._space(self._reader, opening))
             parts = sorted(set(parts))
