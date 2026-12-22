@@ -476,6 +476,13 @@ def test_a_reader_is_not_asked_for_a_path_that_may_leave_the_directory(path: str
     assert not asked
 
 
+@pytest.mark.parametrize("path", ["./a:b.lgd", "sub\\\\x.lgd", "sub\\\\x.legaldown", "X.LGD"])
+def test_a_file_the_validator_does_not_ask_for_is_an_error(path: str) -> None:
+    result = render(front(("a", "A", path)) + "# One\n", format="text", resolve=lambda name: "## P\n")
+    assert "[NOT PROCESSED: attachment " in result.output and found(result, "render-not-processed")[0].level == "error"
+    assert "File: x.pdf" in render(front(("a", "A", "x.pdf")) + "# One\n", format="text", resolve=lambda name: "").output
+
+
 def test_a_document_that_attaches_itself_says_so() -> None:
     source = front(("a", "A", "main.lgd"), ("b", "B", "./main.lgd"), ("c", "C", "main.pdf")) + "# One\n"
     result = made(source, {"main.lgd": source})

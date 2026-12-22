@@ -194,6 +194,12 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
                 refused[index] = path
                 report("render-not-processed", "error",
                        f"{shown(attachment, path)} is the file '{printable(same)}' and is not rendered again.", index)
+            elif path.lower().endswith(LEGALDOWN_EXTENSIONS) and file_reference_problem(attachment.file, base=".") is None:
+                # Nor for a name it reads as another kind of path (a colon, a backslash) or file (capitals).
+                refused[index] = path
+                report("render-not-processed", "error", f"{shown(attachment, path)} is not read and is not rendered: "
+                       "a file is named with '/' between directories, without ':', and its extension in lower case.",
+                       index)
             continue
         text = reader.texts[path]
         name = shown(attachment, path)
