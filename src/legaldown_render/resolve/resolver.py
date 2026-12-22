@@ -361,8 +361,9 @@ class Resolver:
         self._titles_open = 0
         self._title: _Title | None = None
         self._terms_below = 0
-        # The work done on titles, and that thrown away.
+        # The work done on titles, that thrown away, and whether one was left short for it.
         self._title_nodes = self._title_waste = 0
+        self._titles_short = False
         self.restart = style.attachments.numbering == "restart"
         # The directory of the document relative to the document root (§2.3),
         # or None when there is no root: the containment rule is then not checked.
@@ -519,6 +520,11 @@ class Resolver:
                 "heading": self.labels.signatures or "",
             },
         )
+        if self._titles_short:
+            # Once, whenever it was: what is read before the last pass may be what a reference shows.
+            with self._at(self.key_line("attachments")):
+                self._warn("render-title-limit", "Titles of attachments show each other too deeply or too often to resolve "
+                                                 "fully; some show the attachment's id.")
         # A {{term:}} links to its definition only if that definition was
         # given an anchor: definitions in titles or alt text are not, and a
         # definition may live in an attachment that is not shown or an amended original.
@@ -704,9 +710,16 @@ class Resolver:
         self._stage = _DESIGNATING
         try:
             for index in range(len(sections)):
+                before = self._title_nodes
                 self._designation(index)
-                while self._titles_cut:
-                    self._titles_kept.pop(self._titles_cut.pop(), None)
+                if self._titles_cut:
+                    self._title_waste += self._title_nodes - before
+                    if self._title_waste < _MAX_TITLE_WORK:
+                        for title in self._titles_cut:
+                            self._titles_kept.pop(title, None)
+                    else:
+                        self._titles_short = True
+                    self._titles_cut.clear()
         finally:
             self._stage = _EARLY
             self.diagnostics[:] = kept  # a repeat may also have lowered the line of one
@@ -1450,11 +1463,7 @@ class Resolver:
         if self._titles_open >= _MAX_TITLE_DEPTH:
             if self._title_waste < _MAX_TITLE_WORK:
                 raise _TitleTooDeep(title)
-            if self._stage == _DESIGNATING:
-                self._limit_hit()
-            elif self._stage == _FINAL:
-                self._warn("render-title-limit", "Titles of attachments show each other too deeply to resolve fully; some "
-                                                 "show the attachment's id.")
+            self._titles_short = True
             return self._title_source(title)[0]
         if self._titles_open:
             return self._title_worked_out(title)

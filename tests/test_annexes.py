@@ -531,6 +531,34 @@ def test_titles_begun_again_cost_no_more_than_a_limit(monkeypatch: pytest.Monkey
     assert count < 200_000 and any("too deeply" in d.message for d in found(result, "render-title-limit"))
 
 
+def test_a_title_left_short_is_reported_whenever_it_was_read() -> None:
+    """No heading refers to another, so what the first pass reads is what a reference shows."""
+    long = "{{field: f, type: " + "x" * 20_000 + "}}"
+    source = front(("a0", "T0", "x.pdf"), *((f"a{n}", f"T{n} {long} {{{{attach: a{n - 1}}}}}", "x.pdf") for n in range(1, 100)))
+    result = render(source + "# H {{attach: a99}} {#h}\n\nSee {{ref: h}}.\n", format="text", overrides=NONE)
+    assert "T0" in result.output.split("See ")[1].split("\n")[0] or found(result, "render-title-limit")
+
+
+@pytest.mark.parametrize("last", ["{{attach: c1}}", "end"])
+def test_titles_are_not_begun_again_for_every_heading(monkeypatch: pytest.MonkeyPatch, last: str) -> None:
+    count = 0
+    work = Resolver._title_worked_out
+
+    def counted(self: Resolver, title: Any) -> str:
+        nonlocal count
+        count += 1
+        return work(self, title)
+
+    monkeypatch.setattr(Resolver, "_title_worked_out", counted)
+    many = "".join(f"{{{{attach: l{n}}}}}" for n in range(300))
+    source = front(("c0", many + "{{attach: c1}}{{ref: h0}}", "x.pdf"),
+                   *((f"c{n}", f"{{{{attach: c{n + 1}}}}}", "x.pdf") for n in range(1, 7)),
+                   ("c7", many + last, "x.pdf"), *((f"l{n}", f"L{n}", "x.pdf") for n in range(300)))
+    heads = "".join(f"# H{n} {{{{attach: c0}}}} {{{{ref: h0}}}} {{#h{n}}}\n\n" for n in range(1000))
+    result = render(source + heads, format="text", overrides=NONE)
+    assert count < 200_000 and "H999" in result.output
+
+
 def test_a_title_shown_elsewhere_is_bounded() -> None:
     source = front(*((f"a{n}", f"{{{{attach: a{n + 1}}}}}" * 20, "x.pdf") for n in range(7)), ("a7", "end", "x.pdf"))
     result = render(source + "# One\n", format="text")
