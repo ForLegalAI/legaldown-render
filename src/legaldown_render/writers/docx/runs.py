@@ -94,7 +94,7 @@ class InlineWriter:
     make stays text); *bookmarks* allocates the ids of the bookmarks written here; *placed* is the
     lower-cased names of the bookmarks the document writes, so that no field or link points at one that is
     not there (None: not known yet, as in the dry run that finds them out, :meth:`.body.BodyWriter.body`);
-    *attachment_titles* maps an attachment's anchor to its title as text; *link_color* is the colour of a
+    *attachment_titles* maps an attachment's anchor to its title as text, where a field can return it; *link_color* is the colour of a
     hyperlink (``w:color``), which runs inside a link carry when their own style is not ``Hyperlink``."""
 
     def __init__(self, plan: DocxPlan, relationships: Relationships, bookmarks: Bookmarks,

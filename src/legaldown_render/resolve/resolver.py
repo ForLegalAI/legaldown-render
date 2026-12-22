@@ -1422,7 +1422,7 @@ class Resolver:
             self._warn("render-ref-ambiguous", self._ambiguity_message(target_id, target, clashes))
         designation = target.designation
         if len(designation) > _MAX_DESIGNATION_TEXT:
-            if self.textual and target.section_index is not None:
+            if self.textual and target.section_index is not None and self._section_texts:  # none before all are read
                 designation = _compose(target.parts, self._cut_text(self._section_texts[target.section_index]))
             else:
                 designation = self._cut_text(designation)

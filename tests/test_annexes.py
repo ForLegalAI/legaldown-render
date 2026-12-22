@@ -590,6 +590,36 @@ def test_what_is_cut_deep_inside_titles_reads_whole_elsewhere() -> None:
     assert "See Term A Term a." in render(source, format="text").output
 
 
+def test_a_title_that_refers_to_a_long_heading_is_read_before_all_are() -> None:
+    long = "word " * 300
+    source = front(("a", "Annex to {{ref: k}}", "a.lgd"))
+    for body, file in ((f"# K {long} {{#k}}\n\n# H {{{{attach: a}}}}\n", "## P\n"),
+                       (f"# K {long} {{#k}}\n", "## See {{attach: a}}\n")):
+        assert "Annex to K word" in made(source + body, {"a.lgd": file}, overrides=NONE).output
+
+
+@pytest.mark.parametrize("name", ["ld0", "ld1", "LD 1", "a", "A"])
+def test_no_heading_shares_the_name_of_what_stands_for_an_attachment(name: str) -> None:
+    target = name.lower().replace(" ", "-")
+    result = made(front(("a1", "A", "a.lgd"), ("b1", "B", "b.lgd")) + f"# One\n\n{{{{ref: {target}}}}}\n",
+                  {"a.lgd": "## P\n", "b.lgd": f"## {name}\n"})
+    assert "BROKEN" not in result.output and not found(result, "ref-broken")
+
+
+@pytest.mark.parametrize(("titles", "head", "overrides", "fields"), [
+    (("{{attach: b}}", "{{attach: a}}"), "One", {}, 0),
+    (("{{attach: a}}", "B"), "One", {}, 1),
+    (("A {{ref: h}}", "B"), "H {{attach: a}}", NONE, 1),
+    (("A {{ref: h}}", "B"), "H {{attach: a}}", {}, 3),
+    (("A {{attach: b}}", "B"), "One", {}, 3),
+])
+def test_no_field_for_a_title_stands_inside_it(titles: tuple[str, str], head: str, overrides: dict[str, Any],
+                                               fields: int) -> None:
+    source = front(("a", titles[0], "a.pdf"), ("b", titles[1], "b.pdf"))
+    result = render(source + f"# {head} {{#h}}\n\n{{{{attach: a}}}} {{{{attach: b}}}}\n", format="docx", overrides=overrides)
+    assert parts(result.binary or b"")["word/document.xml"].count(b"REF ldatt_") == fields
+
+
 def test_a_heading_with_the_id_of_its_attachment_keeps_it() -> None:
     result = made(front(("pricing", "Prices", "p.lgd")) + "# One\n\n{{ref: pricing}}\n",
                   {"p.lgd": "## Rates {#pricing}\n\n{{ref: pricing}}\n"})

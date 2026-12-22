@@ -23,6 +23,7 @@ import posixpath
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
 
 import yaml
 from legaldown import (
@@ -240,6 +241,12 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
     #: By annex: the index of the section its opening is in, or None and the block of the preamble it starts at.
     openings: dict[int, tuple[int | None, int]] = {}
     firsts: dict[int, int] = {}
+    # The section of an attachment needs an id: without any, the validator would make one of the title, and take it from a
+    # heading, as that of the attachment would be taken from a heading with the same (an Error). This one is of the text
+    # of every heading, so that none of them has it.
+    headings = (f"{section.title}\0{section.identifier}" for one in (document, *(a.document for a in drawn.values()))
+                for section in one.sections)
+    unused = "a" + sha256("\0".join(headings).encode("utf-8", "surrogatepass")).hexdigest()
     headed = bool(document.sections)
     for index, annex in sorted(drawn.items()):
         attachment = document.metadata.attachments[index]
@@ -248,9 +255,7 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
         else:
             openings[index] = None, len(preamble)
             preamble += annex.document.preamble
-        # Its id is one that nothing can refer to: without any, the validator would make one of the title, and take it from
-        # a heading, as that of the attachment would be taken from a heading with the same (an Error).
-        sections.append(Section(level=1, title=attachment.title, identifier=f"ld:{index}",
+        sections.append(Section(level=1, title=attachment.title, identifier=f"{unused}-{index}",
                                 condition=attachment.when, blocks=annex.document.preamble if headed else []))
         headed = headed or bool(annex.document.sections)
         firsts[index] = len(sections)

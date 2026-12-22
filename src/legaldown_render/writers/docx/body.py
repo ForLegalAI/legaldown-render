@@ -27,7 +27,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 from ...errors import InternalError
-from ...resolve.docx_plan import AltNumber, DocxPlan, UnitPlan
+from ...resolve.docx_plan import AltNumber, DocxPlan, UnitPlan, titles_that_lead_back
 from ...style.docx import MIN_PARAGRAPH_TWIPS, PageGeometry
 from ...tree import (
     AttachmentPart,
@@ -134,7 +134,9 @@ class BodyWriter:
         self._style_left = {QUOTE: self.matter_settings.quote_indent, DRAFTING_NOTE: NOTE_INDENT}
         abstracts = {abstract.id: abstract for abstract in plan.abstract_nums}
         self._levels = {num.id: abstracts[num.abstract_id].levels for num in plan.nums if num.abstract_id in abstracts}
-        attachment_titles = {a.anchor: plain_text(a.title) for a in tree.attachments if a.anchor}
+        circular = titles_that_lead_back(tree)
+        attachment_titles = {a.anchor: plain_text(a.title) for a in tree.attachments
+                             if a.anchor and a.anchor not in circular}
         #: Not known until a first, dry run has written the document: see :meth:`body`.
         self.inlines = InlineWriter(plan, relationships, bookmarks, None, attachment_titles, link_color)
         self.matter = MatterWriter(tree, plan, self.inlines, bookmarks, self.matter_settings)

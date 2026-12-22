@@ -526,6 +526,26 @@ def _components(successors: Mapping[str, Sequence[str]]) -> tuple[dict[str, int]
     return component, order
 
 
+def titles_that_lead_back(tree: RenderTree) -> frozenset[str]:
+    """The anchors of the attachments whose title leads back to itself, through links to attachments in titles and, under
+    the ``none`` scheme, references to headings, which return their text. A field for such a title would stand inside
+    the bookmark it points at (see :meth:`_Planner.cyclic_titles`), so a link to it is written without one."""
+    titles = [(part.anchor, part.title) for part in tree.attachments if part.anchor]
+    known = {anchor for anchor, _ in titles}
+    textual = [section for section in all_sections(tree) if section.unit is not None and section.number is None]
+    units = {section.unit for section in textual}
+    follows: dict[str, list[str]] = {}
+    for node, title in (*((f"#{anchor}", title) for anchor, title in titles),
+                        *((section.unit or "", section.title) for section in textual)):
+        follows[node] = [
+            inline.href if isinstance(inline, Value) else inline.section_unit for inline in iter_inlines(title)
+            if (isinstance(inline, Value) and inline.href and inline.href[1:] in known)
+            or (isinstance(inline, CrossRef) and inline.section_unit in units)]
+    component, completed = _components(follows)
+    return frozenset(anchor for anchor in known if len(completed[component[f"#{anchor}"]]) > 1
+                     or f"#{anchor}" in follows[f"#{anchor}"])
+
+
 _Unit = Section | ListItem | Paragraph
 
 
