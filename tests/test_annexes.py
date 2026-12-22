@@ -265,6 +265,16 @@ def test_a_reference_shows_the_title_as_the_heading_reads() -> None:
         assert plain.count(title) >= 5 - (output_format == "text")
 
 
+def test_a_title_with_two_sections_of_one_number_says_so() -> None:
+    source = front(("a", "Under {{ref: one}} and {{ref: a1}}", "a.lgd"), ("b", "By {{ref: one}}", "b.lgd")) + "# One {#one}\n"
+    files = {"a.lgd": "## A1 {#a1}\n", "b.lgd": "## B1\n"}
+    result = made(source, files)
+    assert "Under 1 and 1" in result.output
+    (warning,) = found(result, "render-ref-ambiguous")
+    assert "{{ref: a1}}" in warning.message
+    assert not found(made(source, files, overrides=CONTINUE), "render-ref-ambiguous")
+
+
 @pytest.mark.parametrize("text", ["## P\n\n" + "line\n" * 4_000, "line\n" * 4_000 + "\n## P\n",
                                   "## P\n\n- item\n" + "  more\n" * 4_000, "## P\n\n" + "line\\\n" * 4_000 + "x\n"])
 def test_an_attachment_is_never_written_out_to_be_validated(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
@@ -509,16 +519,17 @@ def test_a_file_the_validator_does_not_ask_for_is_an_error(path: str) -> None:
 
 
 @pytest.mark.parametrize("text", ["- a {when=opt}\n- b {when=!opt}\n", "1. x\n   - deep {when=opt}\n", "x {#y when=opt}\n"])
-def test_a_condition_the_assembler_leaves_is_not_in_the_contract(text: str) -> None:
+@pytest.mark.parametrize("body", ["# One\n", "Text.\n"])
+def test_a_condition_the_assembler_leaves_is_not_in_the_contract(body: str, text: str) -> None:
     """Its files' openings are preambles to it: both alternatives would be in the contract."""
-    source = front(("a", "A", "a.lgd"), extra=QUESTION) + "# One\n"
+    source = front(("a", "A", "a.lgd"), extra=QUESTION) + body
     answers = {"opt": False, "who": "W"}
     with pytest.raises(RenderRefused) as refused:
         made(source, {"a.lgd": text + "\n## P\n"}, answers=answers)
     (error,) = [d for d in refused.value.diagnostics if d.level == "error"]
     assert error.rule == "render-not-processed" and "when=" in error.message and error.file == "main.lgd"
     assert "when" not in made(source, {"a.lgd": "## P\n\n" + text}, answers=answers).output
-    assert "Only if" in made(source, {"a.lgd": text + "\n## P\n"}).output
+    assert ("Only if" if "#" in body else "{") in made(source, {"a.lgd": text + "\n## P\n"}).output
 
 
 def test_a_condition_the_assembler_decides_is_no_error() -> None:

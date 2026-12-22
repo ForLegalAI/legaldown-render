@@ -196,7 +196,7 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     else:
         annexes = read_annexes(document, result, reader)
         diagnostics = assembled + reader.own(result.diagnostics) + annexes.diagnostics
-        if options.answers is not None and (left := undecided(document, annexes)):
+        if options.answers is not None and (left := undecided(document, annexes, reader)):
             raise RenderRefused([*diagnostics, *left], "Assembly refused: an attachment holds conditions that the answers "
                                                        "do not decide.")
     if options.strict and any(d.level == "error" for d in diagnostics):

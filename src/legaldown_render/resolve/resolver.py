@@ -1628,6 +1628,8 @@ class Resolver:
             if not title:  # nothing says that the number is not one of the reference's own part (see _scoped)
                 parts.append(self._space(max(self._reader, 0), opening))
             parts = sorted(set(parts))
+        elif self._reader < 0 and target.scope:  # nor in a title, whether the number is the document's (see _says_part)
+            parts = sorted({*parts, self._space(0, opening)})
         pool = self._pools.get((tuple(parts), designation))
         if pool is None:
             pool = self._pools[tuple(parts), designation] = _Pool({}, {})
