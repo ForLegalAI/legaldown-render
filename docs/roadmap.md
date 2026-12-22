@@ -174,7 +174,7 @@ Only additions: no existing name, field or output changes.
   written twice, merged or aliased ([#133](https://github.com/ForLegalAI/legaldown-validator/issues/133)). Rendered
   output is unchanged
 
-### v0.9 — Hosts and styles (this release)
+### v0.9 — Hosts and styles ✅
 
 For hosts that embed the HTML, for template views that read well, and for styles that set more than the body text.
 Only additions: unset, every new setting leaves the output as it was, apart from the print width fix and three
@@ -200,7 +200,7 @@ Word styles the DOCX now names.
 - **Print width**: a printed HTML page no longer keeps the screen's width limit (`html.max_width`); the print rule that
   lifts it came before the screen rule it overrides
 
-### v0.10 — LegalDown attachments
+### v0.10 — LegalDown attachments (this release)
 
 - The content of LegalDown attachment files after the body, read through `RenderOptions.resolve` or `--attachments`
   ([ADR 0009](decisions/0009-attachments-through-a-reader.md)): one set of identifiers, terms and references with the
