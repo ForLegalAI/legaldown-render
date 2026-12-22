@@ -31,8 +31,8 @@ answered:
    What the validator takes for an attachment file decides: a file outside the document's
    directory (`../x.lgd`) is not one, and stays a placeholder.
 3. **A file that was asked for is shown or says why not.** One that does not exist, is not an
-   attachment file (frontmatter, a level 1 heading), cannot be parsed, or is past the limit on their
-   total size shows `[NOT PROCESSED: attachment path]` with a finding, also under
+   attachment file (frontmatter, a level 1 heading), cannot be parsed, or would take their text past
+   a limit (a file counts once for each declaration, and the validator is not given it either) shows `[NOT PROCESSED: attachment path]` with a finding, also under
    `attachments.render: omit`, which is about files that are not LegalDown.
 4. **Identifiers and markers come from a combined document**, built from the parsed files with the
    validator's public API and used for nothing else (`annexes.py`). Findings come from the one
@@ -41,8 +41,9 @@ answered:
    same files.
 5. **Each file is a part with numbers of its own** in the one resolver. `attachments.numbering` says
    whether an attachment restarts (the default) or continues; attachments of which only one can be
-   present go on from the same number, and may share identifiers (§15.4): a reference means the one in its
-   own attachment. In restart mode a reference into another part is written by
+   present go on from the same number, and may share identifiers and terms (§15.4): a reference
+   means the one that can be there when it is, by the conditions both stand under, that of its own
+   attachment first. In restart mode a reference into another part is written by
    `references.scoped` (`{scope}, {reference}`): "Schedule 1: Pricing, 2.1". So is a
    reference inside a defined term, by where the term is used, not where it is defined.
 6. **In Word, an attachment's headings have styles of their own**, `Attachment Heading 1` to `5`, listed

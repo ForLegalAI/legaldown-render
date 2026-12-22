@@ -24,7 +24,8 @@ from test_docx_plan import VARIANTS, assert_planned_as_resolved
 from legaldown_render import OptionsError, RenderOptions, RenderRefused, StyleError, render
 from legaldown_render.annexes import AnnexReader, read_annexes
 from legaldown_render.resolve.docx_plan import plan_docx
-from legaldown_render.tree import CrossRef, assert_resolved, iter_tree_inlines, tree_anchors
+from legaldown_render.resolve.resolver import Resolver
+from legaldown_render.tree import CrossRef, TermRef, assert_resolved, iter_tree_inlines, tree_anchors
 
 ANNEXES = (DOCUMENTS / "annexes.lgd").read_text(encoding="utf-8")
 READ = file_loader(DOCUMENTS)
@@ -132,8 +133,11 @@ def test_the_text_of_the_annexes_is_bounded(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("legaldown_render.annexes.MAX_ANNEX_TEXT", 250)
     source = front(*((f"a{n}", f"A{n}", "a.lgd") for n in range(5))) + "# One\n"
     result = made(source, {"a.lgd": "## P\n\n" + "x" * 94})
-    assert result.output.count("x" * 94) == 2 and result.output.count("[NOT PROCESSED: attachment a.lgd]") == 3
-    assert len(found(result, "render-not-processed")) == 3
+    assert "x" * 94 not in result.output and result.output.count("[NOT PROCESSED: attachment a.lgd]") == 5
+    assert len(found(result, "render-not-processed")) == 5 and not found(result, "attachment-file-missing")
+    source = front(("a", "A", "a.lgd"), ("b", "B", "b.lgd"), ("c", "C", "c.lgd")) + "# One\n"
+    result = made(source, {"a.lgd": "## P\n\n" + "x" * 94, "b.lgd": "## Q\n\n" + "y" * 194, "c.lgd": "## R\n\n" + "z" * 94})
+    assert "x" * 94 in result.output and "z" * 94 in result.output and "[NOT PROCESSED: attachment b.lgd]" in result.output
 
 
 def test_line_endings_and_a_byte_order_mark_are_read_as_in_the_document() -> None:
@@ -262,6 +266,76 @@ def test_attachments_that_exclude_each_other_may_share_identifiers() -> None:
     names = re.findall(r'w:bookmarkStart w:id="\d+" w:name="([^"]+)"', document)
     assert len({n.lower() for n in names}) == len(names)
     assert set(re.findall(r" REF (\S+) ", document)) <= set(names)
+
+
+EITHER = front(("a", "Annex A", "a.lgd", "opt"), ("b", "Annex B", "b.lgd", "!opt"), extra=QUESTION) + "# One\n\n"
+
+
+def test_a_conditional_reference_means_the_unit_that_is_there_with_it() -> None:
+    files = {"a.lgd": "## Fees A {#fees}\n", "b.lgd": "## Intro\n\n## Fees B {#fees}\n"}
+    source = EITHER + ("{{ref: fees}} always.\n\nUse {{ref: fees}}. {when=!opt}\n\n- if {{ref: fees}} {when=!opt}\n\n"
+                       "## Sub {when=!opt}\n\nin {{ref: fees}}\n\n## Then {{ref: fees}} {when=!opt}\n")
+    output = lines(source, files)
+    assert "Annex A, 1 always." in output and "Use Annex B, 2." in "\n".join(output)
+    text = "\n".join(output)
+    assert "if Annex B, 2" in text and "in Annex B, 2" in text and "Then Annex B, 2" in text
+    # The text of a heading, as the none scheme designates it, is read under the heading's condition too.
+    assert "Then Annex B, Fees B" in made(source, files, overrides=NONE).output
+
+
+def test_a_term_defined_in_attachments_that_exclude_each_other_is_the_one_that_is_there() -> None:
+    files = {"a.lgd": '## A\n\nThe "Monthly Fee" {{def: fee}} and {{term: fee}}\n',
+             "b.lgd": '## B\n\nThe "Yearly Fee" {{def: fee}} and {{term: fee}}. "Twice {{term: fee}}" {{def: twice}}.\n'}
+    result = made(EITHER + "By {{term: fee}}.\n\nOr {{term: fee}} and {{term: twice}}. {when=!opt}\n", files, "html")
+    refs = [(r.text, r.target) for r in iter_tree_inlines(result.tree) if isinstance(r, TermRef)]
+    yearly = ("Yearly Fee", "ld:b:def:fee")
+    assert refs == [("Monthly Fee", "def:fee"), yearly, ("Twice Yearly Fee", "def:twice"), ("Monthly Fee", "def:fee"),
+                    yearly, yearly]
+    ids = re.findall(r' id="([^"]+)"', result.output)
+    assert len(set(ids)) == len(ids) and set(re.findall(r'href="#([^"]+)"', result.output)) <= set(ids)
+    document = parts(made(EITHER + "By {{term: fee}}.\n", files, "docx").binary)["word/document.xml"].decode()
+    names = re.findall(r'w:bookmarkStart w:id="\d+" w:name="([^"]+)"', document)
+    assert len({name.lower() for name in names}) == len(names)
+    assert set(re.findall(r'w:anchor="([^"]+)"', document)) <= set(names)
+
+
+def test_a_condition_in_the_body_chooses_between_the_body_and_an_attachment() -> None:
+    """A unit of the body keeps its anchor whatever an attachment that excludes it holds, and a reference means the one
+    that is there."""
+    body = EITHER + ('Text. {#fee when=opt}\n\nThe "Body Rate" {{def: rate}} {when=opt}\n\n'
+                     "{{ref: fee}} {{term: rate}} {when=opt}\n\n{{ref: fee}} {{term: rate}} {when=!opt}\n")
+    files = {"a.lgd": "## P\n", "b.lgd": '## Fee {#fee}\n\nThe "Annex Rate" {{def: rate}}\n'}
+    result = made(body, files, "html")
+    refs = [r.target for r in iter_tree_inlines(result.tree) if isinstance(r, CrossRef)]
+    terms = [r.text for r in iter_tree_inlines(result.tree) if isinstance(r, TermRef)]
+    assert refs == ["fee", "ld:b:fee"] and terms == ["Body Rate", "Annex Rate"]
+    assert re.search(r'<p[^>]* id="fee"', result.output)
+
+
+def test_many_attachments_of_one_title_take_time_in_proportion() -> None:
+    """What an ambiguous reference is compared with does not grow with every other attachment."""
+    text = "".join(f"## S{n} {{#s{n}}}\n\n{{{{ref: s{(n + 1) % 20}}}}}\n\n" for n in range(20))
+    calls = []
+    real = Resolver._exclusive
+
+    def rendered(count: int) -> int:
+        calls.clear()
+        source = front(*((f"a{n}", "Annex", f"{n}.lgd") for n in range(count))) + "# One\n\n" + "".join(
+            f"{{{{ref: s{n}x{k}}}}}\n\n" for n in range(count) for k in range(20))
+        files = {f"{n}.lgd": re.sub(r"(#s|ref: s)", rf"\g<1>{n}x", text) for n in range(count)}
+        assert found(made(source, files), "render-ref-ambiguous")
+        return len(calls)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Resolver, "_exclusive", lambda self, a, b: (calls.append(1), real(self, a, b))[1])
+        few, many = rendered(5), rendered(20)
+    assert many < 6 * few
+
+
+def test_a_file_past_the_limit_is_not_given_to_the_validator(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("legaldown_render.annexes.MAX_ANNEX_TEXT", 1000)
+    result = made(ONE + "# One\n\n{{ref: p}}\n", {"a.lgd": "## P {#p}\n\n" + "x" * 1000})
+    assert found(result, "ref-broken") and "[BROKEN REF: p]" in result.output
 
 
 def test_the_opening_of_an_annex_holds_an_anchor_only_below_a_heading() -> None:
@@ -419,6 +493,11 @@ WORD: dict[str, tuple[str, Callable[[str], str | None]]] = {
         + "# One {#one when=opt}\n\n## Sub\n\n# One {#one when=!opt}\n\n## Sub\n",
         {"a.lgd": "## P {#p when=opt}\n\n- i\n\n## P {#p when=!opt}\n\n### Under\n\n- i\n\n## Q\n\n### Under\n",
          "b.lgd": "## R\n\n### S\n\n## T\n", "c.lgd": "## U {#u}\n\n{{ref: u}} {{ref: one}}\n"}.get),
+    "a name in each of two": (
+        front(("a", "A", "a.lgd", "opt"), ("b", "B", "b.lgd", "!opt"), extra=QUESTION)
+        + "# One\n\n- x {#both when=opt}\n\n{{ref: both}} {{ref: fee}} {{term: t}} {when=!opt}\n\n{{ref: fee}} {{term: t}}\n",
+        {"a.lgd": '## Fee {#fee}\n\nThe "T" {{def: t}} {{ref: fee}}\n',
+         "b.lgd": '## P\n\n## Fee {#fee}\n\nThe "U" {{def: t}} {{term: t}}\n\n- y {#both}\n'}.get),
     "a deeper heading first": (
         TWO + "# One\n\n# Two\n\n## Under\n\n{{ref: bg}} {{ref: i}} {{ref: w}}\n",
         {"a.lgd": "### Background {#bg}\n\n- i {#i}\n\n## Rates\n\n### More\n", "b.lgd": "#### Way down {#w}\n\n- x\n"}.get),

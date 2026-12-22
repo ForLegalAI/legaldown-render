@@ -547,7 +547,7 @@ block without the validator's internal `Locator`, which would be a second bridge
 [validator#93](https://github.com/ForLegalAI/legaldown-validator/issues/93). A finding about
 frontmatter is at its key (`diagnostics.key_line`, which wraps the public `source_map.key` and
 returns None without a source map; one helper for every frontmatter reference). A term's text is
-worked out at the term's definition (`Resolver.term_lines`, recorded by `_survey`) whichever
+worked out at the term's definition (`Resolver.definitions`, recorded by `_survey`) whichever
 reference asks first. `Diagnostic.file` is `RenderOptions.filename`, which `render_file` and the CLI
 set to the file name as the validator does (`Document.filename`, without the directory; `render` drops one given, `/` or `\`).
 

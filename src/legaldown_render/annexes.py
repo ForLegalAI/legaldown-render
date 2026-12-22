@@ -20,6 +20,7 @@ names each finding's own file and line.
 from __future__ import annotations
 
 import posixpath
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
@@ -30,8 +31,8 @@ from .build import normalize_source
 from .diagnostics import key_line
 from .urls import printable
 
-#: The most annex text drawn in one render, in characters, a file two attachments declare counted twice: a short document
-#: can name one long file any number of times. Far beyond any real contract.
+#: The most annex text read in one render, in characters, a file counted once for every attachment that declares it: a
+#: short document can name one long file any number of times. Far beyond any real contract.
 MAX_ANNEX_TEXT = 5_000_000
 
 #: What makes a file no annex (§12.4, §15.3): it is reported by the validator and not drawn.
@@ -45,11 +46,16 @@ class AnnexReader:
     They would also ask for its includes and for the document it amends, which the renderer does not process (§17.5): a
     reference into an included fragment would then be valid to the validator and broken in the output. Those are
     answered as files that are not there; :meth:`own` drops what the validator says of it, since the renderer
-    reports each include itself (``render-not-processed``)."""
+    reports each include itself (``render-not-processed``).
+
+    A file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` is answered as not there too, so that
+    the validator, which works through every declaration, is not given it either; it is in :attr:`excess`."""
 
     def __init__(self, resolve: LoadFile, document: Document) -> None:
         self._resolve = resolve
-        self._declared = {path for a in document.metadata.attachments if (path := annex_path(a.file))}
+        self._declared = Counter(path for a in document.metadata.attachments if (path := annex_path(a.file)))
+        self._size = 0
+        self.excess: set[str] = set()
         #: The text of each file that was asked for, None for one that is not there.
         self.texts: dict[str, str | None] = {}
 
@@ -60,6 +66,13 @@ class AnnexReader:
             text = self._resolve(path)
             if text is not None and not isinstance(text, str):
                 raise TypeError(f"resolve must return the text of the file or None, not {type(text).__name__}")
+            if text is not None:
+                size = len(text) * self._declared[path]
+                if self._size + size > MAX_ANNEX_TEXT:
+                    self.excess.add(path)
+                    text = None
+                else:
+                    self._size += size
             # Normalized as the document is, so that the lines the validator names are the renderer's.
             self.texts[path] = None if text is None else normalize_source(text)
         return self.texts[path]
@@ -112,7 +125,6 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
     refused: dict[int, str] = {}
     diagnostics: list[Diagnostic] = []
     parsed: dict[str, Document | None] = {}
-    size = 0
 
     def report(rule: str, level: str, message: str, index: int) -> None:
         diagnostics.append(Diagnostic(rule=rule, level=level, message=message, file=document.filename,
@@ -124,6 +136,11 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
             continue
         text = reader.texts[path]
         shown = f"Attachment '{printable(attachment.id)}' file '{printable(path)}'"
+        if path in reader.excess:
+            refused[index] = path
+            report("render-not-processed", "warning", f"{shown} is not rendered: with it the attachments would hold "
+                                                      f"more than {MAX_ANNEX_TEXT} characters together.", index)
+            continue
         if text is None:
             refused[index] = path
             report("attachment-file-missing", "error", f"{shown} does not exist or cannot be read (§16.10).", index)
@@ -132,12 +149,6 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
             refused[index] = path
             report("render-not-processed", "warning", f"{shown} is not a LegalDown attachment file (§12.4) and is not "
                                                       "rendered.", index)
-            continue
-        size += len(text)
-        if size > MAX_ANNEX_TEXT:
-            refused[index] = path
-            report("render-not-processed", "warning", f"{shown} is not rendered: the attachments hold more than "
-                                                      f"{MAX_ANNEX_TEXT} characters together.", index)
             continue
         if path not in parsed:
             try:
