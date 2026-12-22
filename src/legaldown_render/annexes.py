@@ -43,7 +43,7 @@ from legaldown.grammar import LEGALDOWN_EXTENSIONS, parse_condition
 
 from .build import normalize_source
 from .diagnostics import key_line
-from .urls import printable
+from .urls import file_reference_problem, printable
 
 #: The most annex text read in one render, in characters, a file counted once for every attachment that declares it: a
 #: short document can name one long file any number of times. Far beyond any real contract.
@@ -69,8 +69,10 @@ class AnnexReader:
     answered as files that are not there; :meth:`own` drops what the validator says of it, since the renderer
     reports each include itself (``render-not-processed``).
 
-    A file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES` is answered as not there too, so that
-    the validator, which works through every declaration, is not given it either; it is in :attr:`excess`."""
+    A file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES` is answered as
+    not there too, so that the validator, which works through every declaration, is not given it either; it is in
+    :attr:`excess`. So is, without asking for it, a path that leaves the document's directory or is not relative as
+    the renderer reads paths, which is more strictly than the validator does: ``.. `` is ``..`` on Windows."""
 
     def __init__(self, resolve: LoadFile, document: Document) -> None:
         self._resolve = resolve
@@ -84,7 +86,7 @@ class AnnexReader:
         if path not in self._declared:
             return None
         if path not in self.texts:
-            text = self._resolve(path)
+            text = self._resolve(path) if self._within_directory(path) else None
             if text is not None and not isinstance(text, str):
                 raise TypeError(f"resolve must return the text of the file or None, not {type(text).__name__}")
             self.texts[path] = None if text is None else self._within(path, text)
@@ -93,7 +95,11 @@ class AnnexReader:
     def identify(self, path: str) -> str | None:
         """Which file is read for *path*, when the caller's reader can say (``file_loader``'s can): the validator and the
         assembler refuse one file declared by two paths, as a symbolic link makes it."""
-        return loader_identity(self._resolve, path) if path in self._declared else None
+        return loader_identity(self._resolve, path) if path in self._declared and self._within_directory(path) else None
+
+    @staticmethod
+    def _within_directory(path: str) -> bool:
+        return file_reference_problem(path, base=".") is None
 
     def _within(self, path: str, text: str) -> str | None:
         """The *text* of the file at *path*, normalized as the document is, so that the lines the validator names are the

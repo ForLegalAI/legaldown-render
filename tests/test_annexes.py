@@ -455,6 +455,27 @@ def test_a_file_that_is_included_too_is_no_more_an_attachment_file(text: str) ->
     assert any("not a LegalDown attachment file" in d.message for d in found(result, "render-not-processed"))
 
 
+@pytest.mark.parametrize("path", [".. /secret.lgd", ".. /.. /secret.lgd", ".../secret.lgd", "a/.. /.. /secret.lgd",
+                                  "a\\u0001b.lgd", "..\\\\secret.lgd", "C:/secret.lgd", "/secret.lgd", "../secret.lgd"])
+@pytest.mark.parametrize("answers", [None, {}])
+def test_a_reader_is_not_asked_for_a_path_that_may_leave_the_directory(path: str, answers: dict[str, str] | None) -> None:
+    """Windows reads ``.. `` as ``..``."""
+    asked: list[str] = []
+
+    def reader(name: str) -> str:
+        asked.append(name)
+        return "## Secret\n"
+
+    source = f'---\ntitle: M\nattachments:\n  - id: a\n    title: A\n    file: "{path}"\n---\n\n# One\n'
+    try:
+        result = render(source, format="text", resolve=reader, untrusted=True, document_root=".", document_path="main.lgd",
+                        answers=answers)
+        assert "Secret" not in result.output and any(d.level == "error" for d in result.diagnostics)
+    except RenderRefused:
+        assert answers is not None
+    assert not asked
+
+
 def test_a_document_that_attaches_itself_says_so() -> None:
     source = front(("a", "A", "main.lgd"), ("b", "B", "./main.lgd"), ("c", "C", "main.pdf")) + "# One\n"
     result = made(source, {"main.lgd": source})
@@ -654,6 +675,12 @@ def test_no_bookmark_leads_back_into_itself(file: str) -> None:
             reached |= new
             pending += new
         assert name not in reached
+
+
+def test_a_reference_into_an_attachment_that_is_refused_is_an_error() -> None:
+    result = made(front(("a", "A", "a.lgd")) + "# One\n\n{{ref: k}}\n",
+                  {"a.lgd": "## P {#k}\n\n" + "*a **b " * 60 + "x" + "** c*" * 60 + "\n"})
+    assert "[BROKEN REF: k]" in result.output and len(found(result, "ref-broken")) == 1
 
 
 def test_a_heading_with_the_id_of_its_attachment_keeps_it() -> None:

@@ -1395,12 +1395,13 @@ class Resolver:
     def _ref(self, directive: Directive, target_id: str) -> Inline:
         target = self._target(target_id)
         if target is None:
-            if self._stage == _FINAL and self.annexes.drawn and target_id not in self.attached:
+            if self._stage == _FINAL and (self.annexes.drawn or self.annexes.refused) and target_id not in self.attached:
                 if self._reported_broken is None:
                     self._reported_broken = frozenset(d.message.partition("'")[2].rpartition("'")[0]
                                                       for d in self.result.diagnostics if d.rule == "ref-broken")
                 if target_id not in self._reported_broken:
-                    # The validator finds it in a file that is included as well as attached: an include is not rendered.
+                    # The validator finds it in a file that is included as well as attached, or that is refused here:
+                    # neither is rendered.
                     record(self._found("ref-broken", "error", f"Broken section reference: '{printable(target_id)}'."),
                            self.diagnostics)
             return FailureMarker(f"[BROKEN REF: {target_id}]")
