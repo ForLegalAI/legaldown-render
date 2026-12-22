@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 from conftest import DOCUMENTS, GOLDEN, run_cli_text, spec_root
@@ -25,7 +26,7 @@ from legaldown_render import OptionsError, RenderOptions, RenderRefused, StyleEr
 from legaldown_render.annexes import AnnexReader, read_annexes
 from legaldown_render.resolve.docx_plan import plan_docx
 from legaldown_render.resolve.resolver import Resolver
-from legaldown_render.tree import CrossRef, TermRef, assert_resolved, iter_tree_inlines, tree_anchors
+from legaldown_render.tree import CrossRef, Link, TermRef, Value, assert_resolved, iter_tree_inlines, tree_anchors
 
 ANNEXES = (DOCUMENTS / "annexes.lgd").read_text(encoding="utf-8")
 READ = file_loader(DOCUMENTS)
@@ -310,6 +311,54 @@ def test_a_condition_in_the_body_chooses_between_the_body_and_an_attachment() ->
     terms = [r.text for r in iter_tree_inlines(result.tree) if isinstance(r, TermRef)]
     assert refs == ["fee", "ld:b:fee"] and terms == ["Body Rate", "Annex Rate"]
     assert re.search(r'<p[^>]* id="fee"', result.output)
+
+
+CHOICE = """questions:
+  c:
+    type: choice
+    prompt: Which?
+    choices: {x: X, y: Y, z: Z}
+"""
+
+
+@pytest.mark.parametrize("fmt", ["html", "docx"])
+def test_attachments_that_exclude_each_other_may_share_their_id(fmt: str) -> None:
+    source = front(*(("sch", f"T{c}", f"{c}.lgd", f"c:{c}") for c in "xyz"), extra=CHOICE) + "# One\n\n" + "".join(
+        f"{{{{attach: sch}}}} {{{{ref: win}}}} {{{{term: foo}}}} [s](#sch) [w](#win) {{when=c:{c}}}\n\n" for c in "xyz")
+    files = {f"{c}.lgd": f'## Win {{#win}}\n\n"Foo {c}" {{{{def: foo}}}} {{{{term: foo}}}} {{{{attach: sch}}}}\n' for c in "xyz"}
+    result = made(source, files, fmt)
+    inlines = list(iter_tree_inlines(replace(result.tree, attachments=())))
+    names = ["sch", "ld:sch::2", "ld:sch::3"]
+    assert [(v.text, v.href) for v in inlines if isinstance(v, Value)] == [
+        (f"T{c}", f"#{name}") for c, name in zip("xyz", names, strict=True)]
+    wins = ["win", "ld:sch::2:win", "ld:sch::3:win"]
+    assert [(r.text, r.target) for r in inlines if isinstance(r, CrossRef)] == [
+        (f"T{c}, 1", win) for c, win in zip("xyz", wins, strict=True)]
+    assert [(r.text, r.target) for r in inlines if isinstance(r, TermRef)] == [
+        (f"Foo {c}", name) for c, name in zip("xyz", ["def:foo", "ld:sch::2:def:foo", "ld:sch::3:def:foo"], strict=True)]
+    assert [link.href for link in inlines if isinstance(link, Link)] == [
+        f"#{name}" for pair in zip(names, wins, strict=True) for name in pair]
+    for attachment, name in zip(result.tree.attachments, names, strict=True):
+        inside = [v for v in iter_tree_inlines(replace(result.tree, preamble=(), sections=(), contents=(),
+                                                       attachments=(attachment,))) if isinstance(v, Value)]
+        assert attachment.anchor == name and inside[0].href == f"#{name}"
+    if fmt == "html":
+        ids = re.findall(r' id="([^"]+)"', result.output)
+        assert len(set(ids)) == len(ids) and set(re.findall(r'href="#([^"]+)"', result.output)) <= set(ids)
+    else:
+        document = parts(result.binary)["word/document.xml"].decode()
+        marks = re.findall(r'w:bookmarkStart w:id="\d+" w:name="([^"]+)"', document)
+        assert len({mark.lower() for mark in marks}) == len(marks)
+        assert set(re.findall(r'w:anchor="([^"]+)"', document)) <= set(marks)
+
+
+@pytest.mark.parametrize("opening", ["", "Text. {#o}\n\n"])
+def test_attachments_that_exclude_each_other_share_identifiers_under_a_body_with_no_heading(opening: str) -> None:
+    source = front(("x", "AX", "x.lgd", "opt"), ("y", "AY", "y.lgd", "!opt"), extra=QUESTION) + "Intro\n"
+    text = opening + "## Win {#win}\n\n{{ref: win}} {{ref: auto}}\n\n## Auto\n"
+    result = made(source, {"x.lgd": text, "y.lgd": text})
+    refs = [(r.text, r.target) for r in iter_tree_inlines(result.tree) if isinstance(r, CrossRef)]
+    assert refs == [("1", "win"), ("2", "auto"), ("1", "ld:y:win"), ("2", "ld:y:auto")]
 
 
 def test_many_attachments_of_one_title_take_time_in_proportion() -> None:

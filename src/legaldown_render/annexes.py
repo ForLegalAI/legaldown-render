@@ -178,22 +178,25 @@ def _combine(document: Document, drawn: dict[int, Annex]) -> tuple[dict[int, Ann
 
     To the validator an annex simply follows the document's text, so its opening is part of the section above it; with
     no heading anywhere above, it is the document's preamble, which holds no anchor (§4.4). It is put there here
-    too, so that a reference the validator finds broken is broken in the output."""
+    too, so that a reference the validator finds broken is broken in the output; the section of the attachment then
+    begins after it."""
     top = min((section.level for section in document.sections), default=1)
     preamble = list(document.preamble)
     sections = list(document.sections)
     #: By annex: the index of the section its opening is in, or None and the block of the preamble it starts at.
     openings: dict[int, tuple[int | None, int]] = {}
     firsts: dict[int, int] = {}
+    headed = bool(document.sections)
     for index, annex in sorted(drawn.items()):
         attachment = document.metadata.attachments[index]
-        if sections:
+        if headed:
             openings[index] = len(sections), 0
-            sections.append(Section(level=top, title=attachment.title, identifier=attachment.id,
-                                    condition=attachment.when, blocks=annex.document.preamble))
         else:
             openings[index] = None, len(preamble)
             preamble += annex.document.preamble
+        sections.append(Section(level=top, title=attachment.title, identifier=attachment.id, condition=attachment.when,
+                                blocks=annex.document.preamble if headed else []))
+        headed = headed or bool(annex.document.sections)
         firsts[index] = len(sections)
         # Its shallowest heading is right under the attachment, whatever level it was written at.
         shift = top + 1 - min((section.level for section in annex.document.sections), default=top + 1)

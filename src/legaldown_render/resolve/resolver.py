@@ -267,7 +267,16 @@ class _Definition(NamedTuple):
     anchor: str
 
 
-_Named = TypeVar("_Named", _Target, _Definition)
+class _Attached(NamedTuple):
+    """An attachment, as what its id names."""
+
+    index: int
+    #: The part of the document its content is; -1 when that is not shown.
+    scope: int
+    presence: Presence
+
+
+_Named = TypeVar("_Named", _Target, _Definition, _Attached)
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,7 +397,11 @@ class Resolver:
         self._section_index: int | None = None
         # How many item and paragraph unit ids have been given out (see _unit).
         self._units = 0
-        self.attachment_anchors: dict[str, str | None] = {}
+        # The attachments of each id (attachments that exclude each other may share one, §15.4), and by index: what is
+        # unique to it in the anchors of its content, and the anchor of its title.
+        self.attached: dict[str, list[_Attached]] = {}
+        self._part_names: list[str] = []
+        self.attachment_anchors: dict[int, str | None] = {}
         # What _clashes looks through, by part of the document and designation, and the parts of each title.
         self._pools: dict[tuple[tuple[int, ...], str], _Pool] = {}
         self._same_title: dict[str, list[int]] | None = None
@@ -398,6 +411,7 @@ class Resolver:
     def run(self) -> RenderTree:
         self._references()
         self.scopes = self._parts()
+        self._name_attachments()
         self._survey()
         shown = self._attachments()
         anchors = set(self.used_anchors)
@@ -481,6 +495,14 @@ class Resolver:
         starts = accumulate((len(part.sections) for part in parts), initial=0)
         return [replace(part, presences=self._section_presences(part), first=first)
                 for part, first in zip(parts, starts, strict=False)]
+
+    def _name_attachments(self) -> None:
+        scopes = {scope.attachment: number for number, scope in enumerate(self.scopes)}
+        for index, attachment in enumerate(self.metadata.attachments):
+            known = self.attached.setdefault(attachment.id, [])
+            known.append(_Attached(index, scopes.get(index, -1), self._presence(attachment.when)))
+            # No identifier is empty, so the name of a later one reads as nothing else does in an anchor.
+            self._part_names.append(attachment.id if len(known) == 1 else f"{attachment.id}::{len(known)}")
 
     def _section_presences(self, scope: _Scope) -> tuple[Presence, ...]:
         """When each section of *scope* appears (§15.3): its own level as written, clamped to 1-5 (§4.1), decides which
@@ -869,7 +891,7 @@ class Resolver:
 
     def _scoped_anchor(self, attachment: int, name: str) -> str:
         """The anchor of what is *name* in an attachment, where an earlier part of the document has that name."""
-        return f"ld:{self.metadata.attachments[attachment].id}:{name}"
+        return f"ld:{self._part_names[attachment]}:{name}"
 
     def _register(self, identifier: str, target: _Target) -> None:
         if identifier:
@@ -1241,7 +1263,7 @@ class Resolver:
             case Link(href=href, children=children, title=title):
                 if href.strip() and not is_link_target(href):
                     self._link_refused(href)
-                return replace(inline, href=rebased(href, self._directory), children=self._resolve_inlines(children),
+                return replace(inline, href=self._link(href), children=self._resolve_inlines(children),
                                title=self._resolve_inlines(_attribute_text(title)))
             case Image(src=src, children=children, title=title):
                 alt = self._resolve_inlines(_attribute_text(children))
@@ -1262,6 +1284,21 @@ class Resolver:
                                title=self._resolve_inlines(_attribute_text(title)))
             case _:
                 return inline
+
+    def _link(self, href: str) -> str:
+        """*href* as the document writes it: a path from the document, and a link to an identifier (``#name``) to the
+        anchor of the unit that is meant where it is written, which has another where an earlier part of the document
+        holds that name."""
+        if not href.startswith("#"):
+            return rebased(href, self._directory)
+        name = unquote(href[1:])
+        target = self._target(name)
+        if target is not None:
+            anchor = target.anchor
+        else:
+            attached = self._meant(self.attached.get(name))
+            anchor = self.attachment_anchors.get(attached.index) if attached is not None else None
+        return href if anchor is None or anchor == name else f"#{anchor}"
 
     def _definition_id(self, source: DefinitionSource) -> str:
         return source.directive.positional or slugify_identifier(source.term)
@@ -1698,8 +1735,11 @@ class Resolver:
         title = self.result.index.attachment_lookup.get(attachment_id)
         if title is None:
             return FailureMarker(f"[UNKNOWN ATTACHMENT: {attachment_id}]")
-        anchor = self.attachment_anchors.get(attachment_id)
-        index = next((i for i, a in enumerate(self.metadata.attachments) if a.id == attachment_id), None)
+        meant = self._meant(self.attached.get(attachment_id))
+        index = meant.index if meant is not None else None
+        if index is not None and len(self.attached[attachment_id]) > 1:
+            title = self.metadata.attachments[index].title or attachment_id
+        anchor = self.attachment_anchors.get(index) if index is not None else None
         key = ("attachments", index, "title") if index is not None else ()
         if anchor is not None:
             href = "#" + anchor
@@ -1876,7 +1916,9 @@ class Resolver:
             if self.style.attachments.render == "omit" and not drawn and refused is None:
                 continue
             anchor = self._anchor(attachment.id)
-            self.attachment_anchors[attachment.id] = anchor
+            if anchor is None and self._part_names[index] != attachment.id and IDENTIFIER_RE.fullmatch(attachment.id):
+                anchor = self._anchor(f"ld:{self._part_names[index]}", generated=True)
+            self.attachment_anchors[index] = anchor
             parts.append((index, AttachmentPart(
                 id=attachment.id,
                 title=plain_inlines(attachment.title or attachment.id),
