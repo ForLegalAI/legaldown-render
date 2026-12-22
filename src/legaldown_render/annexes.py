@@ -38,7 +38,7 @@ from legaldown import (
     validate,
 )
 from legaldown.files import loader_identity
-from legaldown.grammar import parse_condition
+from legaldown.grammar import LEGALDOWN_EXTENSIONS, parse_condition
 
 from .build import normalize_source
 from .diagnostics import key_line
@@ -174,6 +174,11 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
     for index, attachment in enumerate(document.metadata.attachments):
         path = annex_path(attachment.file)
         if path not in reader.texts:
+            if path and path == document.filename and path.endswith(LEGALDOWN_EXTENSIONS):
+                # The validator does not ask for it, and does not say so as an Error.
+                refused[index] = path
+                report("render-not-processed", "error",
+                       f"{shown(attachment, path)} is the document itself and is not rendered in it.", index)
             continue
         text = reader.texts[path]
         name = shown(attachment, path)

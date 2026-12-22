@@ -429,6 +429,16 @@ def test_a_document_that_begins_deeper_keeps_the_conditions_of_its_attachments()
     assert "see 1.1.1.2" in made(source, files).output
 
 
+def test_a_document_that_attaches_itself_says_so() -> None:
+    source = front(("a", "A", "main.lgd"), ("b", "B", "./main.lgd"), ("c", "C", "main.pdf")) + "# One\n"
+    result = made(source, {"main.lgd": source})
+    assert result.output.count("[NOT PROCESSED: attachment main.lgd]") == 2 and "File: main.pdf" in result.output
+    assert ["the document itself" in d.message for d in found(result, "render-not-processed")] == [True, True]
+    assert "File: main.lgd" in render(source, format="text", filename="main.lgd").output  # without a reader: a placeholder
+    with pytest.raises(RenderRefused):
+        made(source, {"main.lgd": source}, strict=True)
+
+
 @pytest.mark.parametrize("text", ["## P\n" + "x\n\n" * 25_100, "## P\n\n" + "*a **b " * 60 + "x" + "** c*" * 60 + "\n"])
 def test_a_strict_render_does_not_go_on_without_an_attachment(text: str) -> None:
     source = ONE + "# One\n\n{{attach: a}}\n"
