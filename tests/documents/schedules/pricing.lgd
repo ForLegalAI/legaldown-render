@@ -1,0 +1,23 @@
+This Schedule sets the prices of the {{term: services}} under {{ref: services}}. {#basis}
+
+- prices are in euro {#currency}
+- prices exclude VAT
+
+## Rates {#rates}
+
+The "Base Fee" {{def: base-fee}} is the monthly fee for {{ref: hosting}}, as [published][list].
+
+![Rate chart](charts/rates.png)
+
+### Discounts {#discounts}
+
+- one year: none
+- two years: {#volume}
+  - five percent {#five}
+  - see {{ref: rates}}, {{ref: five}}, {{ref: currency}} and {{ref: term}}
+
+## Term
+
+Rates are fixed for the time in {{ref: term}}.
+
+[list]: price-list.html

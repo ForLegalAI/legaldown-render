@@ -18,6 +18,27 @@ from typing import Any
 from legaldown import Diagnostic, Document
 
 
+class FileLine(int):
+    """A line of a file other than the document's: a LegalDown attachment file (§12.4), whose units have their lines in
+    it. It is an ``int`` wherever a line is used, and says which *file* it is of, so that a finding at it names both
+    (§16.9)."""
+
+    file: str
+
+    def __new__(cls, line: int, file: str) -> FileLine:
+        self = super().__new__(cls, line)
+        self.file = file
+        return self
+
+    def __getnewargs__(self) -> tuple[int, str]:  # for copy and pickle
+        return int(self), self.file
+
+
+def located(line: int | None, file: str) -> dict[str, Any]:
+    """The ``line`` and ``file`` of a finding at *line*, which is of the document's *file* unless it says otherwise."""
+    return {"line": int(line), "file": line.file} if isinstance(line, FileLine) else {"line": line, "file": file}
+
+
 class KeyLines:
     """The lines of a document's frontmatter keys: ``KeyLines(document)(*path)``
     is the line in the document's file of the value at *path*
@@ -70,14 +91,16 @@ def record(found: Diagnostic, known: list[Diagnostic]) -> None:
     known.append(found)
 
 
-def by_line(found: Iterable[Diagnostic]) -> list[Diagnostic]:
+def by_line(found: Iterable[Diagnostic], annexes: Iterable[str] = ()) -> list[Diagnostic]:
     """*found* in the order of their lines, those with none last, and those at
-    one line as they were."""
-    return sorted(found, key=lambda d: (d.line is None, d.line or 0))
+    one line as they were: the document's own first, then those of each file of
+    *annexes*, in that order."""
+    order = {path: index for index, path in enumerate(annexes, start=1)}
+    return sorted(found, key=lambda d: (order.get(d.file, 0), d.line is None, d.line or 0))
 
 
 def _same(a: Diagnostic, b: Diagnostic) -> bool:
-    return a.rule == b.rule and a.level == b.level and a.message == b.message
+    return a.rule == b.rule and a.level == b.level and a.message == b.message and a.file == b.file
 
 
 def covered_by(found: Diagnostic, path: str, validator: Iterable[Diagnostic]) -> bool:

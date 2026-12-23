@@ -185,6 +185,15 @@ class CrossRef:
     target: str
     target_unit: str | None = None
     section_unit: str | None = None
+    #: What ``text`` holds before and after the reference proper when its target is in another file that is numbered
+    #: on its own (``references.scoped``, §13.3): "Schedule 1, " and "". Empty for any other reference.
+    before: str = ""
+    after: str = ""
+
+    @property
+    def reference(self) -> str:
+        """``text`` without :attr:`before` and :attr:`after`: the reference as it reads within its target's file."""
+        return self.text[len(self.before):len(self.text) - len(self.after)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,11 +495,22 @@ class SideInfo:
 
 @dataclass(frozen=True, slots=True)
 class AttachmentPart:
+    """An attachment, after the body (§13.8): its title, and its content when it is a LegalDown file that was read
+    (``RenderOptions.resolve``), else a placeholder that names the file. An attachment that was to be read and could
+    not be holds a :class:`FailureMarker` in its :attr:`preamble`."""
+
     id: str
     title: tuple[Inline, ...]
     file: str
     anchor: str | None
     condition_label: str | None = None
+    #: The content, laid out as the document's own: the blocks before the first heading, and the sections, whose
+    #: levels start at 1 again. ``file`` is empty for an attachment whose content is here.
+    preamble: tuple[Block, ...] = ()
+    sections: tuple[Section, ...] = ()
+    #: The number the first of the sections has, or its top level where the first is a deeper one: 1, or the next
+    #: after the parts before it (``attachments.numbering: continue``).
+    start: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,7 +524,7 @@ class SignatureParty:
 @dataclass(frozen=True, slots=True)
 class ContentsEntry:
     """One line of the table of contents: a section, the attachments
-    heading, or an attachment. Its title reads as in the body, without the
+    heading, an attachment, or a section of one. Its title reads as in the body, without the
     body's links and anchors (see :func:`unlinked`)."""
 
     level: int
@@ -638,23 +658,38 @@ def iter_located_block_inlines(block: Block, line: int | None = None) -> Iterato
 def iter_located_body_inlines(tree: RenderTree) -> Iterator[tuple[Inline, int | None]]:
     """Every inline in the document's body (the preamble, then each section's
     heading and blocks), with its line (:func:`iter_located_block_inlines`)."""
-    for block in tree.preamble:
+    yield from iter_located_inlines(tree.preamble, tree.sections)
+
+
+def iter_located_attachment_inlines(tree: RenderTree) -> Iterator[tuple[Inline, int | None]]:
+    """:func:`iter_located_body_inlines` for the content of the attachments, each line that of the attachment's own
+    file."""
+    for attachment in tree.attachments:
+        yield from iter_located_inlines(attachment.preamble, attachment.sections)
+
+
+def iter_located_inlines(preamble: tuple[Block, ...], sections: tuple[Section, ...]
+                         ) -> Iterator[tuple[Inline, int | None]]:
+    """Every inline of *preamble* and *sections*, with its line."""
+    for block in preamble:
         yield from iter_located_block_inlines(block)
-    for section in tree.sections:
+    for section in sections:
         yield from ((inline, section.line) for inline in iter_inlines(section.title))
         for block in section.blocks:
             yield from iter_located_block_inlines(block, section.line)
 
 
+def all_sections(tree: RenderTree) -> Iterator[Section]:
+    """Every section of the document: the body's, then each attachment's."""
+    yield from tree.sections
+    for attachment in tree.attachments:
+        yield from attachment.sections
+
+
 def iter_tree_inlines(tree: RenderTree) -> Iterator[Inline]:
     yield from iter_inlines(tree.title)
     yield from iter_inlines(tree.subtitle)
-    for block in tree.preamble:
-        yield from iter_block_inlines(block)
-    for section in tree.sections:
-        yield from iter_inlines(section.title)
-        for block in section.blocks:
-            yield from iter_block_inlines(block)
+    yield from (inline for inline, _ in iter_located_body_inlines(tree))
     for _, value in tree.header:
         yield from iter_inlines(value)
     for side in tree.sides:
@@ -665,6 +700,7 @@ def iter_tree_inlines(tree: RenderTree) -> Iterator[Inline]:
                 yield from iter_inlines(value)
     for attachment in tree.attachments:
         yield from iter_inlines(attachment.title)
+        yield from (inline for inline, _ in iter_located_inlines(attachment.preamble, attachment.sections))
     for entry in tree.contents:
         yield from iter_inlines(entry.title)
     for signature in tree.signatures:
@@ -710,20 +746,25 @@ def map_tree_inlines(tree: RenderTree, fn: Callable[[Inline], Inline]) -> Render
     def pair(value: tuple[Inline, ...]) -> tuple[Inline, ...]:
         return map_inlines(value, fn)
 
+    def blocks(value: tuple[Block, ...]) -> tuple[Block, ...]:
+        return tuple(map_block_inlines(block, fn) for block in value)
+
+    def sections(value: tuple[Section, ...]) -> tuple[Section, ...]:
+        return tuple(replace(section, title=pair(section.title), blocks=blocks(section.blocks)) for section in value)
+
     return replace(
         tree,
         title=pair(tree.title),
         subtitle=pair(tree.subtitle),
-        preamble=tuple(map_block_inlines(block, fn) for block in tree.preamble),
-        sections=tuple(replace(section, title=pair(section.title),
-                               blocks=tuple(map_block_inlines(block, fn) for block in section.blocks))
-                       for section in tree.sections),
+        preamble=blocks(tree.preamble),
+        sections=sections(tree.sections),
         header=tuple((label, pair(value)) for label, value in tree.header),
         sides=tuple(replace(side, label=pair(side.label), parties=tuple(
             replace(party, name=pair(party.name),
                     details=tuple((label, pair(value)) for label, value in party.details))
             for party in side.parties)) for side in tree.sides),
-        attachments=tuple(replace(attachment, title=pair(attachment.title)) for attachment in tree.attachments),
+        attachments=tuple(replace(attachment, title=pair(attachment.title), preamble=blocks(attachment.preamble),
+                                  sections=sections(attachment.sections)) for attachment in tree.attachments),
         contents=tuple(replace(entry, title=pair(entry.title)) for entry in tree.contents),
         signatures=tuple(replace(signature, side=pair(signature.side), name=pair(signature.name),
                                  signatories=tuple((pair(name), pair(title)) for name, title in signature.signatories))
@@ -742,7 +783,7 @@ def unlinked(inlines: tuple[Inline, ...]) -> tuple[Inline, ...]:
                 out.extend(unlinked(children))
                 continue
             case CrossRef():
-                inline = replace(inline, target="", target_unit=None, section_unit=None)
+                inline = CrossRef(inline.text, "")
             case TermRef():
                 inline = replace(inline, target=None)
             case DefinedTerm():
@@ -782,10 +823,12 @@ def tree_anchors(tree: RenderTree) -> frozenset[str]:
                     blocks(children)
 
     blocks(tree.preamble)
-    for section in tree.sections:
+    for attachment in tree.attachments:
+        found.add(attachment.anchor)
+        blocks(attachment.preamble)
+    for section in all_sections(tree):
         found.add(section.anchor)
         blocks(section.blocks)
-    found.update(attachment.anchor for attachment in tree.attachments)
     found.update(inline.anchor for inline in iter_tree_inlines(tree) if isinstance(inline, DefinedTerm))
     return frozenset(anchor for anchor in found if anchor)
 

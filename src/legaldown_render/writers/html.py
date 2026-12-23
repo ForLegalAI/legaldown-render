@@ -213,9 +213,11 @@ class HtmlWriter:
         parts += ["</ol>", "</nav>"]
         return "\n".join(parts)
 
-    def sections(self, sections: tuple[Section, ...]) -> list[str]:
+    def sections(self, sections: tuple[Section, ...], under: int = 1) -> list[str]:
         """Sections nested by level, each a ``<section>`` that closes before
-        the next heading of the same or a higher level."""
+        the next heading of the same or a higher level. *under* is the level of
+        the HTML heading they stand under: the title's ``<h1>``, or an
+        attachment's ``<h3>``."""
         parts: list[str] = []
         open_levels: list[int] = []
         for section in sections:
@@ -226,18 +228,18 @@ class HtmlWriter:
             classes = f"ld-section ld-level-{section.level}" + (" ld-conditional" if section.condition_label else "")
             anchor = self._id(section.anchor)
             parts.append(f'<section class="{classes}"{anchor}>')
-            parts.append(self.heading(section))
+            parts.append(self.heading(section, under))
             if section.condition_label:
                 parts.append(f'<p class="ld-condition">{_text(section.condition_label)}</p>')
             parts += [self.block(block) for block in section.blocks]
         parts += ["</section>"] * len(open_levels)
         return parts
 
-    def heading(self, section: Section) -> str:
+    def heading(self, section: Section, under: int = 1) -> str:
         number = f'<span class="ld-number">{_text(section.label)}</span> ' if section.label else ""
         content = f'{number}<span class="ld-heading-text">{self.inlines(section.title)}</span>'
-        # Levels 1-5 (the resolver clamps them, §4.1) under the title's <h1>.
-        tag = f"h{section.level + 1}"
+        # Levels 1-5 (the resolver clamps them, §4.1) under the title's <h1>; HTML has six.
+        tag = f"h{min(section.level + under, 6)}"
         return f'<{tag} class="ld-heading">{content}</{tag}>'
 
     def attachments(self, tree: RenderTree) -> str:
@@ -257,6 +259,11 @@ class HtmlWriter:
             parts.append(f'<p class="ld-condition">{_text(attachment.condition_label)}</p>')
         if attachment.file:
             parts.append(f'<p class="ld-attachment-file">{_text(attachment.file)}</p>')
+        if attachment.preamble:
+            parts.append('<div class="ld-preamble">')
+            parts += [self.block(block) for block in attachment.preamble]
+            parts.append("</div>")
+        parts += self.sections(attachment.sections, under=3)
         parts.append("</section>")
         return "\n".join(parts)
 

@@ -94,6 +94,8 @@ paragraphs:                  # §13.2, off by default
 
 references:
   format: "{designation}"    # how {{ref:}} displays, e.g. "4.2(b)"
+  scoped: "{scope}, {reference}"   # into another file, where attachments restart their numbers: "Schedule 1: Pricing, 2.1";
+                             # {scope} is the title of the attachment or the document, {reference} what `format` gives
 
 definitions:
   style: bold                # the defining occurrence: bold | italic | underline | small-caps | plain
@@ -111,8 +113,12 @@ placeholders:
 
 title_block: { parties: true, effective_date: true, version: false }
 contents: { enabled: false, depth: 2, attachments: true }     # table of contents after the title block; depth 1-5
-                                                              # counts number levels ("2.1" is 2); attachments listed last
-attachments: { render: placeholder, separator: page-break }   # placeholder | omit; page-break | rule | none (plain text: `---` around attachments unless none)
+                                                              # counts number levels ("2.1" is 2); attachments listed last, with
+                                                              # their sections below them as far as depth goes (from 3 on)
+attachments:
+  render: placeholder        # placeholder | omit: an attachment whose file is not read; the content of one that is read is always shown
+  separator: page-break      # page-break | rule | none (plain text: `---` around attachments unless none)
+  numbering: restart         # restart | continue: a LegalDown attachment's sections are numbered from 1, or on from those before it (§13.8)
 signatures: { enabled: true, page_break_before: false }      # the document's include_signatures: false wins;
                                                               # page_break_before: a new page (HTML print, DOCX)
 template_view: { choice_separator: " / ", empty_choice: "" }
@@ -199,6 +205,7 @@ just text.
 | `numbering.levels[].ref` | `{n}` | `{n}`, unless `numbering.scheme: none` |
 | `enumeration.levels[].label`, `paragraphs.format.label` | `{n}`, `{path}`, `{section}` | none |
 | `enumeration.levels[].ref`, `paragraphs.format.ref` | `{n}`, `{section}` | `{n}`, when lists are enumerated / paragraphs are numbered |
+| `references.scoped` | `{scope}`, `{reference}` | both, or the reference does not say where it points; an untrusted style may use each once |
 | `references.format` | `{designation}` | `{designation}`, or every reference reads the same |
 | `labels.condition` | `{condition}` | `{condition}`, as §15.8 requires the condition to be shown; an empty value is allowed and shows the bare condition |
 | `labels.condition_true`, `labels.condition_false` | `{question}`, `{condition}` | `{question}` or `{condition}`; an empty value shows the bare condition |
@@ -257,8 +264,8 @@ the label is blank), `{condition}` the condition as written. A shape whose label
 these four: they change nothing unless a style asks. A condition the validator rejects (`condition-invalid`) always
 takes `labels.condition`. Each label must name its question (and the choice ones the answer), or show `{condition}`;
 that `condition_false` and `condition_is_not` actually say "not" is the style's to get right, as no check can read
-the words. With `extends`, a label set in the parent applies to the child. An untrusted style may use each field once in each condition label (`labels.condition` too) and in
-`placeholders.blank`, so that it cannot multiply a long prompt or choice label. `{answer}` is written on one line,
+the words. With `extends`, a label set in the parent applies to the child. An untrusted style may use each field once in each condition label (`labels.condition` too), in
+`placeholders.blank` and in `references.scoped`, so that it cannot multiply a long prompt, choice label or title. `{answer}` is written on one line,
 and it is the value id when the choice's label is blank or another choice of the question has the same label, so that
 two conditions never read alike.
 
@@ -337,7 +344,7 @@ there. A text that is empty everywhere (the header by default) writes no header 
 fields that Word and LibreOffice count while laying out the pages (a viewer that lays out no pages shows
 the cached "1", so the default footer reads "1 / 1" there), and the other three fields are text.
 A single text is aligned; two or three are separated by tab stops at the middle and the right margin.
-The **HTML** and plain-text writers do not read them yet; the PDF writer will (v0.10).
+The **HTML** and plain-text writers do not read them yet; the PDF writer will (v0.11).
 
 ```yaml
 page:
@@ -406,7 +413,8 @@ The numbering and wording settings are the same as in the other formats; what th
 | `html.max_width`, `html.extra_css` | Not read |
 
 The styles for this matter (`Title Block Text`, `Party Side`, `Party Name`, `Party Details`, `Attachments Heading`, `Attachment Title`,
-`Attachment File`, `Signature Side`, `Signature Text`, `Signature Line`) are Word styles like the others: a lawyer who
+`Attachment File`, `Attachment Heading 1` to `Attachment Heading 5` (the headings in a LegalDown attachment's content, which look as
+the body's do: `headings` sets both), `Signature Side`, `Signature Text`, `Signature Line`) are Word styles like the others: a lawyer who
 changes one in Word changes every paragraph that uses it.
 
 ### Trusted input

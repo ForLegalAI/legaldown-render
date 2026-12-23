@@ -21,6 +21,7 @@ here.
 | U7 | validator | **`path-not-relative` and `path-outside-root`** (§2.3, §16.2) | Done in validator 0.5.0 ([#104](https://github.com/ForLegalAI/legaldown-validator/issues/104)): each occurrence at its own line. The renderer gives the validator no root, so it still reports `path-outside-root` itself, and `path-not-relative` only for a path the validator does not name (it reads an attachment's link as a URL) |
 | U8 | validator | **`definition-circular`** (§16) | Done in validator 0.5.0 ([#105](https://github.com/ForLegalAI/legaldown-validator/issues/105)), and reported through the renderer. The renderer still renders terms that refer to themselves without looping, and keeps `render-term-limit` and `render-designation-cycle` for what they bound |
 | U9 | validator | **Table rows wider than the header** lose their extra cells inside the validator, with no diagnostic | Open. Listed in `CONFORMANCE.md` |
+| U10 | validator | **Sections and placed markers of attachment files** in the index, with their files (§5.5, §12.4) | Open. The renderer works them out from a combined document (`annexes.py`, [ADR 0009](decisions/0009-attachments-through-a-reader.md)) |
 
 ## Milestones
 
@@ -173,7 +174,7 @@ Only additions: no existing name, field or output changes.
   written twice, merged or aliased ([#133](https://github.com/ForLegalAI/legaldown-validator/issues/133)). Rendered
   output is unchanged
 
-### v0.9 — Hosts and styles (this release)
+### v0.9 — Hosts and styles ✅
 
 For hosts that embed the HTML, for template views that read well, and for styles that set more than the body text.
 Only additions: unset, every new setting leaves the output as it was, apart from the print width fix and three
@@ -199,7 +200,15 @@ Word styles the DOCX now names.
 - **Print width**: a printed HTML page no longer keeps the screen's width limit (`html.max_width`); the print rule that
   lifts it came before the screen rule it overrides
 
-### v0.10 — PDF
+### v0.10 — LegalDown attachments (this release)
+
+- The content of LegalDown attachment files after the body, read through `RenderOptions.resolve` or `--attachments`
+  ([ADR 0009](decisions/0009-attachments-through-a-reader.md)): one set of identifiers, terms and references with the
+  document, in HTML, plain text and DOCX
+- `attachments.numbering` (`restart`, `continue`) and `references.scoped` (§13.3, §13.8)
+- Templates assembled with their attachments
+
+### v0.11 — PDF
 
 - Choose the engine ([ADR 0004](decisions/0004-html-first.md)). The leading option is WeasyPrint
   on the HTML writer; its print stylesheet already exists
@@ -208,10 +217,8 @@ Word styles the DOCX now names.
 
 ### Later — Full level
 
-Includes, attachment contents with per-attachment numbering scopes and cross-scope designations
-(§13.3, §13.8), amendments, and bilingual rendering. These need file access under a configured
-document root (§2.3). The renderer can now be given a root (v0.4: `document_root`, `--root`), which
-bounds a reference but reads no file; reading files should still come from the core package first.
+Includes, amendments, and bilingual rendering. These need further files, which would come from the same
+reader as attachments (v0.10).
 
 ## Not planned
 

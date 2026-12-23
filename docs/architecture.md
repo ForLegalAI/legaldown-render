@@ -43,8 +43,8 @@ exact to the byte as §15.7.2 requires; the renderer only decides when to refuse
 
 - the template has Errors: §15.7.2 defines assembly only for a template without them
 - the answers do (`answer-invalid`, `answer-missing`)
-- the template needs other files (include fragments, LegalDown attachment files, translations),
-  which the renderer does not read below the Full level (§17.6)
+- the template needs files the renderer does not read (include fragments, translations, and LegalDown
+  attachment files without `RenderOptions.resolve`; §17.6)
 
 A refusal raises `RenderRefused` with the findings. Assembly Warnings, such as `answer-unknown`,
 are reported with the rest. Blanks left unanswered stay, and render as blanks: the result is a
@@ -323,6 +323,10 @@ A level of a list shows only counters of its own list, which settles where the r
   centimetre per level up to 60% of the page's text width, as for every nested list, `plan_docx(text_width=)`). Inside such an abstractNum the lists restart by structure; the list that
   begins one restarts at a fixed value (`restart-depth`, reported as information). Only a nesting past 36 levels
   uses the last level again (`clamped`, `render-docx-list-depth`).
+- **Attachments** ([ADR 0009](decisions/0009-attachments-through-a-reader.md)). The headings in an attachment's content
+  are on a heading abstractNum of the attachment's own, whose first level starts at the attachment's first number
+  (`AttachmentPart.start`), or on the body's where they go on from it. They have the styles `AttachmentHeading1` to `5`,
+  which are linked to no numbering, so every one is `explicit`.
 - **Alternatives that share a number** (§15.8). A unit that shares its number with the one before it and that Word
   would number differently (the live number would continue) is a `numId 0` paragraph with its own indent that starts
   with a `REF \n \h` field of the unit that holds the number now, then the label's text beyond what the field returns
@@ -468,6 +472,7 @@ src/legaldown_render/
 ├── cli.py             the legaldown-render command
 ├── errors.py          RenderError, StyleError, OptionsError, DocumentError, RenderRefused, InternalError
 ├── tree.py            render tree nodes (source and resolved inlines, blocks, document)
+├── annexes.py         the attachment files a caller's reader gives, in one namespace with the document (ADR 0009)
 ├── build.py           stage 3
 ├── resolve/
 │   ├── resolver.py    stage 4
@@ -525,7 +530,7 @@ Diagnostics reuse `legaldown.Diagnostic`. The renderer adds rules only it can ev
 `ref-not-enumerated`, `path-not-relative` and `path-outside-root` (Errors for a file reference that is
 not relative, or that leaves the document root, §2.3; the validator reports `path-not-relative`
 since 0.5.0, and the renderer only what it does not name, see `CONFORMANCE.md`), specification rule ids, plus renderer-specific ids prefixed `render-`:
-`render-not-processed`, `render-link-refused` (a Warning for a link whose URL scheme links may not use; its text is shown), `render-locale-fallback` (an Info when no formatting locale is known, a Warning when a duration unit has no CLDR pattern in the locale and English is used), `render-ref-ambiguous`, `render-term-limit` (a Warning when defined terms refer to each other too deeply or too often: past 32 nested terms, 200,000 inline nodes resolved inside repeat computations of a term text (only cycles cause them), or 60 inline levels nested inside an open term, a `{{term:}}` shows its id; one block's own nesting, up to the builder's 100 levels, never counts), `render-designation-cycle` (a Warning for a heading that refers back to itself under the `none` scheme) and `render-designation-limit` (a Warning under the `none` scheme for headings that refer to each other past 32 headings, 60 nested levels, or 1,000 characters, and for a reference to a heading longer than 1,000 characters, which shows its first 1,000), and `render-term-too-long` (a Warning for a defined term whose text, with its references resolved, is longer than 1,000 characters: `{{term:}}` then shows the definition id), and the rules the DOCX planner reports on what Word draws differently from the other formats (`render-docx-section-label`, `-list-depth`, `-letter-overflow`, `-roman-overflow`, `-shared-counter`, `-number-mismatch`, `-reference`, `-reference-cycle`, as Warnings, `-alternative`, `-static-restart`, `-libreoffice-count` and `-reference-word-only` as Infos; see "The DOCX planner"). The validator's
+`render-not-processed`, `render-link-refused` (a Warning for a link whose URL scheme links may not use; its text is shown), `render-locale-fallback` (an Info when no formatting locale is known, a Warning when a duration unit has no CLDR pattern in the locale and English is used), `render-ref-ambiguous`, `render-term-limit` (a Warning when defined terms refer to each other too deeply or too often: past 32 nested terms, 200,000 inline nodes resolved inside repeat computations of a term text (only cycles cause them), or 60 inline levels nested inside an open term, a `{{term:}}` shows its id; one block's own nesting, up to the builder's 100 levels, never counts), `render-designation-cycle` (a Warning for a heading that refers back to itself under the `none` scheme) and `render-designation-limit` (a Warning under the `none` scheme for headings that refer to each other past 32 headings, 60 nested levels, or 1,000 characters, and for a reference to a heading longer than 1,000 characters, which shows its first 1,000), `render-title-cycle` (a Warning for the title of an attachment that shows itself, through links, references or terms: it reads as the attachment's id there) and `render-title-limit` (a Warning for a title longer than 1,000 characters, of which a link to the attachment or a reference into it shows the first 1,000, and for titles inside one another past 16, or read again too often, of which some show the id), and `render-term-too-long` (a Warning for a defined term whose text, with its references resolved, is longer than 1,000 characters: `{{term:}}` then shows the definition id), and the rules the DOCX planner reports on what Word draws differently from the other formats (`render-docx-section-label`, `-list-depth`, `-letter-overflow`, `-roman-overflow`, `-shared-counter`, `-number-mismatch`, `-reference`, `-reference-cycle`, as Warnings, `-alternative`, `-static-restart`, `-libreoffice-count` and `-reference-word-only` as Infos; see "The DOCX planner"). The validator's
 diagnostics carry their line (§16.9), and so do the renderer's own, and the CLI prints it as
 `file:line:`.
 
@@ -542,7 +547,7 @@ block without the validator's internal `Locator`, which would be a second bridge
 [validator#93](https://github.com/ForLegalAI/legaldown-validator/issues/93). A finding about
 frontmatter is at its key (`diagnostics.key_line`, which wraps the public `source_map.key` and
 returns None without a source map; one helper for every frontmatter reference). A term's text is
-worked out at the term's definition (`Resolver.term_lines`, recorded by `_survey`) whichever
+worked out at the term's definition (`Resolver.definitions`, recorded by `_survey`) whichever
 reference asks first. `Diagnostic.file` is `RenderOptions.filename`, which `render_file` and the CLI
 set to the file name as the validator does (`Document.filename`, without the directory; `render` drops one given, `/` or `\`).
 
@@ -618,8 +623,10 @@ out when the validator reported the same path at the same line, or at none (`dia
   writers' image check is a second line. Markdown links are not file references (§8.7): they stay
   governed by the allow-list above, since the renderer reads nothing at their targets.
 - At Rendering level, the only files read are the document, the style template, and the answers
-  file the CLI reads with `--answers` (the Python API takes answers as a mapping). Attachment
-  files and includes are never opened.
+  file the CLI reads with `--answers` (the Python API takes answers as a mapping). The content of
+  LegalDown attachments comes from the caller's function (`RenderOptions.resolve`), which is asked only for
+  the files the document declares within its own directory ([ADR 0009](decisions/0009-attachments-through-a-reader.md));
+  the CLI passes one with `--attachments`. Includes are never opened.
 - **A style template is trusted input, unless it is loaded untrusted.** By default a template, a
   `--set` value and an `extends` path are the operator's, and the loader still keeps a value from
   breaking out of the stylesheet:
@@ -708,6 +715,7 @@ its file is named). `pytest -n auto` (pytest-xdist, in the `dev` extra) runs the
 | `tests/test_diagnostic_lines.py` | The line and file of every renderer diagnostic: in each kind of block (paragraph, list item, nested item, table, quote, heading, preamble) and at frontmatter keys, the repeats left out, the tree nodes' lines, and `file:line:` on the command line |
 | `tests/test_links.py` | Which images are shown and which links are links: non-relative image paths, the link scheme allow-list, empty URLs and empty link text, and how a refusal is reported |
 | `tests/test_file_references.py` | File references (§2.3): the lexical check (relative, `../`, scheme, drive, backslash, encoding), each kind of reference with and without a root and from a subdirectory, what is shown instead, the options and `--root`, strict, and the lines |
+| `tests/test_annexes.py` | LegalDown attachment content: what is asked for and refused, findings by file, identifiers against the validator's, numbering that restarts or goes on, references across files, paths, assembly, the contents, and Word's numbering against the renderer's (simulator, schemas, LibreOffice) |
 | `tests/test_text_writer.py` | The plain-text layout: attachment separators, tables, quotes, list items and indent, blanked labels |
 | `tests/test_html.py` | The HTML writer's print stylesheet for attachments |
 | `tests/test_elements.py` | `elements.*` and `signatures.page_break_before`: the HTML rules (only for what is set, scoped in the embedded sheet), the Word styles and which paragraphs take them (a list in a quote keeps the quote's style, the header rows keep theirs), the quote indent inside a quote, `em`/`rem`, DOCX-only errors, untrusted grammars, the schemas, and LibreOffice's page count |

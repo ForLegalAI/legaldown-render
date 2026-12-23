@@ -609,10 +609,11 @@ def _template_problems(style: Style, trusted: bool = True) -> list[str]:
 
 def _repeated_document_text(style: Style) -> list[str]:
     """An untrusted style may use each field that holds the document's own text
-    (a question's prompt, a choice's label) once per template: repeated, a short
-    template would multiply a long prompt at every blank or conditional unit."""
+    (a question's prompt, a choice's label, an attachment's title) once per template: repeated, a short
+    template would multiply a long prompt at every blank or conditional unit, or a long title at every reference."""
     problems = []
     candidates = [("placeholders.blank", style.placeholders.blank, ("id", "name", "prompt"))]
+    candidates.append(("references.scoped", style.references.scoped, ("scope", "reference")))
     candidates += [(f"labels.{name}", getattr(style.labels, name) or "", ("question", "answer", "condition"))
                    for name in ("condition", "condition_true", "condition_false", "condition_is", "condition_is_not")]
     for key, template, names in candidates:

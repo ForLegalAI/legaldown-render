@@ -1,6 +1,6 @@
 # Conformance
 
-`legaldown-render` 0.9.0 targets **Level 2 — Rendering** of the LegalDown specification **0.2**
+`legaldown-render` 0.10.0 targets **Level 2 — Rendering** of the LegalDown specification **0.2**
 (§17.3). Core parsing and validation come from `legaldown-validator` 0.6, which claims Level 1
 — Core. Its own [CONFORMANCE.md](https://github.com/ForLegalAI/legaldown-validator/blob/main/CONFORMANCE.md)
 lists the Core rules it covers.
@@ -25,7 +25,8 @@ It is checked against the specification's own examples and fixtures corpus (`tes
 | Comment stripping (§8.6) | ✅ Inline comments, and comment blocks across any number of lines. As in CommonMark, a comment block left unclosed runs to the end of the document |
 | Templates with answers (§15.8) | ✅ Assembled first with `legaldown-validator`'s Assembly capability (§15.7), then rendered: `answers=` / `--answers answers.yaml`. A template that needs other files is refused (see below) |
 | Template view without answers (§15.8) | ✅ Conditions marked with style-defined labels; every `{{choose:}}` phrase shown as `[a / b]`; drafting notes styled; alternatives share a number |
-| `{{attach:}}` resolves to the declared title without reading the file | ✅ Linked to an attachment placeholder, or to the file when placeholders are omitted |
+| `{{attach:}}` resolves to the declared title without reading the file | ✅ Linked to the attachment, or to the file when placeholders are omitted |
+| LegalDown attachments (§12.4, §13.8; Full, §17.4) | ✅ Beyond this level, with a reader (`resolve=` / `--attachments`): the content is rendered after the body, numbered on its own or continuing (`attachments.numbering`), and a reference across files names the attachment or the document (§13.3, `references.scoped`). See "Attachments", below |
 
 ## SHOULD and MAY features
 
@@ -42,7 +43,7 @@ It is checked against the specification's own examples and fixtures corpus (`tes
 | `raw-html` Warning; raw HTML never emitted (§8.7) | ✅ Nothing is emitted: an HTML block is dropped whole, and an inline tag is dropped with its text kept. The Warning is the validator's, once per block or text that holds raw HTML other than comments (see "Text after a comment", below) |
 | Automatic term recognition (§7.4, MAY) | ❌ Not supported |
 | Links (§8.7) | ⚠️ Partial, a documented deviation for safety with untrusted documents: links with schemes outside the allow-list render as text with a `render-link-refused` Warning. A link is a hyperlink in HTML and shows `text <url>` in plain text when its URL is relative, a fragment, or has one of the schemes `http`, `https`, `mailto`, `tel`, `ftp`, `ftps`, `sftp`, `sip`, `sips`, `sms`, `urn`, `geo`, `news` (an allow-list, judged as a browser reads the URL). Any other scheme (`javascript:`, `file:`, `data:`, protocol handlers such as `ms-msdt:`, `vscode:`, `search-ms:`, and pseudo-schemes such as `C:\x` or `localhost:8080`), or an empty URL, is not a link: its text is shown alone, and the Warning `render-link-refused` is reported for a non-empty URL. A link with no text shows its URL as written; the text writer omits `<url>` for an autolink |
-| Images and file-reference paths (§8.7, §2.3) | ✅ Every file reference (`{{include:}}`, `attachments[].file`, `amends.file`, `supersedes.file`, a `translations` value, an image) must be relative, and within the document root when one is configured (`--root DIR`, `document_root=`; see "File references", below). A path with a URI scheme (`data:` too), an absolute one (`/`, `\`, `//host`), a Windows drive path, or one with a control character is the Error `path-not-relative`; a path that leaves the root is the Error `path-outside-root`; `--strict` refuses both. Such an image shows its alt text and is never fetched or embedded; an `{{attach:}}` shows its text with no link; an include marker and an attachment's path stay as text, and no file is ever read. A relative path (`../` included, as §2.3 defines no default root) renders `<img>` in HTML and its alt text in plain text. An empty image path shows the alt text with no diagnostic |
+| Images and file-reference paths (§8.7, §2.3) | ✅ Every file reference (`{{include:}}`, `attachments[].file`, `amends.file`, `supersedes.file`, a `translations` value, an image) must be relative, and within the document root when one is configured (`--root DIR`, `document_root=`; see "File references", below). A path with a URI scheme (`data:` too), an absolute one (`/`, `\`, `//host`), a Windows drive path, or one with a control character is the Error `path-not-relative`; a path that leaves the root is the Error `path-outside-root`; `--strict` refuses both. Such an image shows its alt text and is never fetched or embedded; an `{{attach:}}` shows its text with no link; an include marker and an attachment's path stay as text, and no file but a declared LegalDown attachment, through the caller's reader, is ever read. A relative path (`../` included, as §2.3 defines no default root) renders `<img>` in HTML and its alt text in plain text. An empty image path shows the alt text with no diagnostic |
 | Plain-text layout (§13.6, optional) | ✅ `attachments.separator` (§13.8): `none` prints no `---`; `rule` and `page-break` both print one before the attachments heading and between consecutive attachments, so the heading stays with the first (text has no pages). One quote stays one quote (blank lines keep the `>`), and the blocks of a list item are set apart by blank lines and indented under the item's label, whatever its condition label; an item that opens with a nested list, table, code block or quote has its label on a line of its own, so that block stays valid. A pipe in a table cell is backslash-escaped, and the separator row marks column alignment (`:---`, `:---:`, `---:`). A label a style blanks drops its `label: ` prefix in the title block, party details and signature blocks (a signature row with neither label nor value is omitted); HTML keeps an empty `<dt>` so its grid layout and the `<dl>` stay valid |
 | Extended tables through raw HTML (§9.2, MAY) | ❌ Not supported; the HTML table is dropped with the Warning |
 | Visual blank for a placeholder (§13.5 rule 6) | ✅ `placeholders.blank`; a blank that is empty, or only whitespace or invisible format characters (U+200B, U+FEFF), renders `[TBD: id]` |
@@ -60,7 +61,7 @@ updated, and stays right when a lawyer inserts a clause and updates fields.
 
 - The title block (header rows and parties, borderless tables), a live table of contents (`TOC \o "1-N" \h \z \u` with cached
   entries equal to the HTML contents, each a link with a `PAGEREF` page number that Word fills in when it updates the
-  field), the sections, the attachments (a heading and a titled placeholder, separated by a page break or a rule per
+  field), the sections, the attachments (a heading, and each one's title with its content or as a placeholder, separated by a page break or a rule per
   `attachments.separator`), and the signature blocks (§3.6, borderless tables with signing lines, kept together on one page as
   far as one page allows).
 - Headings, list items and numbered paragraphs take their numbers from Word numbering definitions: the heading styles are
@@ -118,13 +119,16 @@ other Word-only assumption of the plan) is a manual checklist before each releas
 
 ## Known limitations
 
-- **Assembly reads no other files.** A template with include fragments, LegalDown attachment
-  files, or `translations` is refused when rendered with answers, as §17.6 requires below Full.
+- **Assembly reads attachments only.** A template with include fragments or `translations` is refused
+  when rendered with answers, as §17.6 requires below Full, and so is one with LegalDown attachment
+  files unless there is a reader for them.
   A template with Errors is refused too, since §15.7.2 defines no output for one.
 - **Line numbers (§16.9).** Every diagnostic names its line, the validator's and the renderer's
   own (`render-ref-ambiguous`, `ref-not-enumerated`, `render-not-processed`,
   `render-link-refused`, `path-not-relative`, `path-outside-root`, `render-term-limit`, `render-term-too-long`,
-  `render-designation-cycle`, `render-designation-limit`, `render-locale-fallback`, and the `render-docx-*` rules of the DOCX planner), and the CLI prints it as `file:line:`. The renderer's line is the
+  `render-designation-cycle`, `render-designation-limit`, `render-title-cycle`, `render-title-limit`,
+  `render-locale-fallback`, and the `render-docx-*` rules of the DOCX planner), and the CLI prints it as
+  `file:line:`. The renderer's line is the
   **first line of the block it is in**, as `Document.line_of` gives it, whatever line the
   directive itself is on: a paragraph's, a table's header row, a quote's first `>`, a code
   block's opening fence, a heading's (a section title); for a list item, the line of **its marker**
@@ -296,13 +300,40 @@ other Word-only assumption of the plan) is a manual checklist before each releas
   in CommonMark. A list item that holds nothing but definitions (and comments) is left out, as a
   comment-only item is, rather than shown as a numbered clause with no text.
 
+## Attachments
+
+With a reader ([ADR 0009](docs/decisions/0009-attachments-through-a-reader.md)), a LegalDown attachment file (`.lgd`
+within the document's own directory) is part of the document:
+
+- Its opening and its sections stand under its title, in the order the attachments are declared. A file that is not
+  LegalDown, or is outside the document's directory (`../x.lgd`), stays a titled placeholder.
+- A file that does not exist is the Error `attachment-file-missing`. That one, a file that is no attachment file (it has
+  frontmatter or a level 1 heading), the document itself, a name with a colon, a backslash or its extension in capitals,
+  one that cannot be parsed or nests too deeply, and any that would take the attachments past 5,000,000 characters or 50,000 lines together (a
+  file counts once for each attachment that declares it) show `[NOT PROCESSED: attachment path]` with an Error
+  (`render-not-processed`), under `attachments.render: omit` too.
+- Identifiers, terms and references are one set over all the files. A finding in an attachment names that file, by its
+  path from the document, and its line there. Paths in it (images, links) are relative to it (§2.3) and are written in the
+  output relative to the document.
+- With answers, a condition on a list item, or on a paragraph with an anchor, that stands in an attachment before its
+  first heading is not decided by the assembler of `legaldown-validator` 0.6.0. The render is refused
+  (`render-not-processed`) when a condition is left; a heading above it makes it an ordinary one.
+- The title of an attachment reads the same as its heading, in a link to it and before a reference into it. A reference
+  in the title says which part it leads to, unless that is the document or the attachment itself: "Prices under Annex B,
+  1". Titles that refer into each other's attachments are a circle (`render-title-cycle`).
+- A reference to what stands in an attachment before its first heading, and has no number, reads as the attachment's title
+  (`ref-not-enumerated`). With no heading anywhere above it, that text is the document's preamble (§4.4) to
+  `legaldown-validator` 0.6.0, and an anchor there is text.
+- The validator's `ldv-check-skipped` still counts `attachment-file-missing` among the checks not performed: it does not
+  make that check, the renderer does.
+- In Word, the headings are paragraphs of the styles `Attachment Heading 1` to `Attachment Heading 5`.
+- In HTML they start at `<h4>`, under the title's `<h3>`; the fourth level and those below it are all `<h6>`.
+
 ## Beyond this level (Full, §17.4)
 
 These are not processed, and each renders visibly rather than being dropped:
 
 - includes (§12)
-- attachment contents and per-attachment numbering scopes (§13.8)
-- cross-scope reference qualification (§13.3)
 - amendment processing (§7.5)
 - bilingual sets (§14)
-- file existence checks
+- file existence checks, but for LegalDown attachments with a reader

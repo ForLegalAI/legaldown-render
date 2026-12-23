@@ -94,7 +94,7 @@ class InlineWriter:
     make stays text); *bookmarks* allocates the ids of the bookmarks written here; *placed* is the
     lower-cased names of the bookmarks the document writes, so that no field or link points at one that is
     not there (None: not known yet, as in the dry run that finds them out, :meth:`.body.BodyWriter.body`);
-    *attachment_titles* maps an attachment's anchor to its title as text; *link_color* is the colour of a
+    *attachment_titles* maps an attachment's anchor to its title as text, where a field can return it; *link_color* is the colour of a
     hyperlink (``w:color``), which runs inside a link carry when their own style is not ``Hyperlink``."""
 
     def __init__(self, plan: DocxPlan, relationships: Relationships, bookmarks: Bookmarks,
@@ -178,11 +178,15 @@ class InlineWriter:
                 # Alt text at conformance Level 2: no file is read (§2.3, §17.6).
                 alt = plain_text(children)
                 return [text_run(alt, props=fmt.props)] if alt else []
-            case CrossRef(text=text, target_unit=unit):
+            case CrossRef(text=text, target=target, target_unit=unit):
                 reference = self.plan.refs.get(unit) if unit is not None and unit not in self._literal else None
                 if reference is None:
-                    return [text_run(text, props=fmt.props)]
-                return self.segments(reference.segments, fmt)
+                    run = text_run(text, props=fmt.props)
+                    # A reference to a unit with nothing to number it by is its attachment's title: a link.
+                    name = self._internal(target) if unit is None and target and not in_link else None
+                    return [hyperlink_internal(name, run)] if name else [run]
+                around = [[text_run(part, props=fmt.props)] if part else [] for part in (inline.before, inline.after)]
+                return [*around[0], *self.segments(reference.segments, fmt), *around[1]]
             case TermRef(text=text, target=target):
                 run = text_run(text, props=fmt.styled(TERM_REFERENCE).props)
                 name = self._internal(target) if target is not None and not in_link else None

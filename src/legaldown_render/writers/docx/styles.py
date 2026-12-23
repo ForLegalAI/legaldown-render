@@ -61,6 +61,11 @@ def heading_style(level: int) -> str:
     return f"Heading{level}"
 
 
+def annex_heading_style(level: int) -> str:
+    """The id of the style for heading *level* (1 to 5) of an attachment's content, named ``Attachment Heading N``."""
+    return f"AttachmentHeading{level}"
+
+
 def toc_style(level: int) -> str:
     """The id of the table of contents' style for entries of *level* (1 to 5), named ``toc N``."""
     return f"TOC{level}"
@@ -189,11 +194,13 @@ def quote_indent(settings: DocxSettings) -> int:
     return quote.indent if quote is not None and quote.indent is not None else QUOTE_INDENT
 
 
-def build_styles(style: Style, settings: DocxSettings, language: str, *, heading_num_id: int | None = None) -> bytes:
+def build_styles(style: Style, settings: DocxSettings, language: str, *, heading_num_id: int | None = None,
+                 annexes: bool = False) -> bytes:
     """``word/styles.xml`` for *style*, converted to Word units as *settings*, in the
     document *language* (``w:lang``). *heading_num_id* links ``heading 1`` to ``heading 5``
     to that numbering definition, one level each (``w:numPr`` in the style, matched by a
-    ``w:pStyle`` in the level)."""
+    ``w:pStyle`` in the level). With *annexes* there are heading styles for the attachments' content too, which look
+    the same and are linked to no numbering: a level of a list has one style, so each heading there says its own."""
     font_points = settings.points
 
     def em(factor: float) -> int:
@@ -237,15 +244,21 @@ def build_styles(style: Style, settings: DocxSettings, language: str, *, heading
         heading = settings.headings.get(level)
         if heading is None:
             continue
-        styles.append(_style(
-            heading_style(level), f"heading {level}", based_on=NORMAL, next_style=NORMAL, priority=9, quick=True,
-            props=[el("keepNext"), el("keepLines"),
-                   heading_num_id is not None and el("numPr", None, val("ilvl", level - 1),
-                                                     val("numId", heading_num_id)),
-                   el("spacing", {"before": em(1.2) if level == 1 else em(0.9), "after": em(0.4)}),
-                   el("jc", {"val": heading.align}), val("outlineLvl", level - 1)],
-            run=[heading.bold and [el("b"), el("bCs")], heading.italic and [el("i"), el("iCs")],
-                 heading.caps and el("caps"), heading.small_caps and el("smallCaps"), _size(heading.half_points)]))
+        for annex in (False, True) if annexes else (False,):
+            numbered = heading_num_id is not None and not annex
+            styles.append(_style(
+                annex_heading_style(level) if annex else heading_style(level),
+                f"Attachment Heading {level}" if annex else f"heading {level}",
+                based_on=NORMAL, next_style=NORMAL, priority=46 if annex else 9, quick=not annex, custom=annex,
+                props=[el("keepNext"), el("keepLines"),
+                       numbered and el("numPr", None, val("ilvl", level - 1), val("numId", heading_num_id)),
+                       el("spacing", {"before": em(1.2) if level == 1 else em(0.9), "after": em(0.4)}),
+                       el("jc", {"val": heading.align}),
+                       # Under the title of the attachment; the paragraph says it where there is a contents.
+                       val("outlineLvl", min(ATTACHMENT_OUTLINE + level, 8) if annex else level - 1)],
+                run=[heading.bold and [el("b"), el("bCs")], heading.italic and [el("i"), el("iCs")],
+                     heading.caps and el("caps"), heading.small_caps and el("smallCaps"),
+                     _size(heading.half_points)]))
 
     first = settings.headings.get(1)
     second = settings.headings.get(2) or first

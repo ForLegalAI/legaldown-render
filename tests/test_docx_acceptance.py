@@ -164,10 +164,11 @@ def blocks_of(tree: RenderTree, *, quoted: bool = True) -> Iterator[Section | Pa
                     if quoted:
                         yield from walk(inner)
 
-    yield from walk(tree.preamble)
-    for section in tree.sections:
-        yield section
-        yield from walk(section.blocks)
+    for part in (tree, *tree.attachments):
+        yield from walk(part.preamble)
+        for section in part.sections:
+            yield section
+            yield from walk(section.blocks)
 
 
 def normalise(written: str, shown: str, tree: RenderTree) -> tuple[list[str], list[str], list[int]]:
@@ -193,7 +194,7 @@ def normalise(written: str, shown: str, tree: RenderTree) -> tuple[list[str], li
     labels |= {entry.condition_label for entry in tree.contents if entry.condition_label}
     labels |= {part.condition_label for part in tree.attachments if part.condition_label}
     titles = {(squeeze(" ".join(filter(None, (s.label, inline_text(s.title))))), s.condition_label)
-              for s in tree.sections if s.condition_label}
+              for part in (tree, *tree.attachments) for s in part.sections if s.condition_label}
     titles |= {(squeeze(inline_text(a.title)), a.condition_label) for a in tree.attachments if a.condition_label}
     swaps = [(unit.condition_label, unit.label) for unit in blocks_of(tree)
              if isinstance(unit, Paragraph) and unit.condition_label and unit.label]

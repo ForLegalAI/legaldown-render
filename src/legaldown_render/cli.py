@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
-from legaldown import AnswersError, load_answers
+from legaldown import AnswersError, file_loader, load_answers
 
 from . import __version__
 from .api import RenderOptions, render
@@ -95,6 +95,10 @@ def _parser() -> argparse.ArgumentParser:
                              "written; one pair of matching outer quotes is removed (wrap the value in the "
                              "other kind of quote to keep quotation marks). Others read it as YAML, e.g. true or 2")
     parser.add_argument("--locale", help="formatting locale, e.g. en-US or cs-CZ (default: the style's, else the document language)")
+    parser.add_argument("--attachments", action="store_true",
+                        help="render the content of the document's LegalDown attachment files after it (§13.8), read from "
+                             "its own directory (standard input: --root, else the current one); without it, and for any other "
+                             "attachment, the title and the file name are shown")
     parser.add_argument("--root", metavar="DIR",
                         help="the document root (§2.3): a file reference (an include, an attachment, amends, "
                              "supersedes, a translation, an image) that leaves DIR is an error "
@@ -228,7 +232,9 @@ def main(argv: list[str] | None = None) -> int:
                             html_id_prefix=args.id_prefix,
                             filename="" if args.input == "-" else Path(args.input).name,
                             document_root=args.root, document_path=None if args.input == "-" else args.input,
-                            untrusted=args.untrusted)
+                            untrusted=args.untrusted,
+                            resolve=file_loader((args.root or ".") if args.input == "-" else Path(args.input).parent)
+                            if args.attachments else None)
     try:
         result = render(source, options)
     except (StyleError, OptionsError) as error:
@@ -286,7 +292,11 @@ def _report(name: str, diagnostics: list, *, quiet: bool) -> None:
         # As the validator's CLI prints them: the line when the finding has one.
         # The message quotes the document (an id, a path, a term), and a terminal
         # obeys the control characters in it, so both parts are made printable.
-        where = f"{printable(name)}:{diagnostic.line}" if diagnostic.line else printable(name)
+        file = name
+        if diagnostic.file and diagnostic.file != ("" if name == "<stdin>" else Path(name).name):
+            # A finding in an attachment file, which is named from the document's directory (§16.9).
+            file = diagnostic.file if name == "<stdin>" else str(Path(name).parent / diagnostic.file)
+        where = f"{printable(file)}:{diagnostic.line}" if diagnostic.line else printable(file)
         print(f"{where}: {diagnostic.level}: [{diagnostic.rule}] {printable(diagnostic.message)}", file=sys.stderr)
 
 

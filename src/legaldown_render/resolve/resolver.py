@@ -22,7 +22,8 @@ and ``render-not-processed`` for constructs beyond the Rendering level (§17.5),
 ``{{term:}}`` may show, ``render-term-limit`` for terms that refer to each other too deeply or too often
 (or are nested too deeply inside one another's formatting), ``render-designation-cycle`` and
 ``render-designation-limit`` for headings that cannot be designated in full under the ``none`` scheme (§13.3),
-and the two file-reference rules of §2.3, which the validator does not check yet:
+``render-title-cycle`` and ``render-title-limit`` for the title of an attachment that is not shown in full where another
+text shows it, and the two file-reference rules of §2.3, which the validator does not check yet:
 ``path-not-relative`` for a path with a URI scheme or an absolute one, and
 ``path-outside-root`` for one that leaves the document root, when a root is
 configured. They apply to every file reference: an ``{{include:}}``,
@@ -40,10 +41,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from typing import Any, NamedTuple
+from itertools import accumulate
+from typing import Any, NamedTuple, TypeVar
 from urllib.parse import unquote
 
 from legaldown import Amends, CustomField, Diagnostic, Document, Party, Representative, ValidationResult
@@ -64,8 +66,10 @@ from legaldown.grammar import (
 )
 from legaldown.syntax import Directive
 
-from ..build import plain_inlines
-from ..diagnostics import KeyLines, covered_by, record
+from ..annexes import Annexes, shown
+from ..build import MAX_NESTING, build_annex, plain_inlines
+from ..diagnostics import KeyLines, covered_by, located, record
+from ..errors import DocumentError
 from ..style import Style, effective_labels
 from ..style.model import LevelFormat, blank_has_fields, fill_blank
 from ..tree import (
@@ -101,13 +105,14 @@ from ..tree import (
     TermRef,
     Text,
     Value,
-    iter_located_body_inlines,
+    iter_inlines,
+    iter_located_block_inlines,
     iter_tree_inlines,
     map_tree_inlines,
     plain_text,
     unlinked,
 )
-from ..urls import file_reference_problem, is_empty_path, is_link_target, printable
+from ..urls import file_reference_problem, is_empty_path, is_link_target, printable, rebased
 from .numbering import RENUMBERED, extend, fill, format_counter, formats_of, heading_levels
 from .values import DURATION_UNITS, Formatter
 
@@ -168,6 +173,23 @@ _MAX_TERM_DEPTH = 32
 #: one term, so that a pathological tangle of cycles cannot fill memory.
 _TERM_TEXTS_PER_TERM = 32
 
+#: How many titles of attachments are worked out inside one another (``Resolver._titled``): with the terms and headings that
+#: may be open around them, as many as the Python stack has room for.
+_MAX_TITLE_DEPTH = 16
+
+#: The most work, in inline nodes and pieces of a title as written, thrown away in one document because a title has to be
+#: worked out again (``Resolver._titled``). Past it what was cut short is kept, and ``render-title-limit`` says so: without
+#: a limit the time grows with the square of the document, or worse. No real one comes near.
+_MAX_TITLE_WORK = 100_000
+
+#: ``Resolver._cut_at`` where nothing was cut short.
+_UNCUT = 1 << 30
+
+#: What a text that is shown in several places may depend on (``Resolver._depends``): the part of the document it is
+#: read in, since a reference into another names that, and when it is read, since an identifier may name one unit under
+#: one answer and another under the other.
+_ON_PART, _ON_PRESENCE = 1, 2
+
 #: The most inline levels (emphasis, links, a term's text, a heading read for a
 #: reference) resolved inside one another where one unit is read inside another,
 #: which is where the Python stack can run out: the builder allows 100 levels in
@@ -207,6 +229,15 @@ _DESIGNATION_LIMIT = (
 _EARLY, _DESIGNATING, _FINAL = range(3)
 
 
+class _Title(NamedTuple):
+    """A title as it is shown elsewhere (see ``Resolver._titled``)."""
+
+    #: The index of its attachment, None for the document's.
+    attachment: int | None
+    #: What references can be resolved from meanwhile (``Resolver._stage``).
+    stage: int
+
+
 class _TermText(NamedTuple):
     """A term's text, the terms it named, and those it was cut short at
     because an enclosing term had them open (see ``Resolver._while_open``)."""
@@ -214,6 +245,8 @@ class _TermText(NamedTuple):
     text: str
     seen: frozenset[str]
     cut: frozenset[str]
+    #: Where it reads so (``Resolver._site``).
+    site: tuple[int | None, Presence | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +269,54 @@ class _Target:
     #: level below the section, so that its designation can be put together
     #: again on another section designation (see ``_compose``).
     parts: tuple[tuple[str, str], ...] = ()
+    #: The part of the document the anchor is in (``Resolver.scopes``), and when the unit it is on appears.
+    scope: int = 0
+    presence: Presence = ALWAYS
+
+
+class _Definition(NamedTuple):
+    """What a ``{{term:}}`` shows: the first ``{{def:}}`` of an id in a part of the document."""
+
+    source: DefinitionSource
+    line: int | None
+    scope: int
+    presence: Presence
+    #: What its text is kept and marked open under: the id, or for a later one of it, that and its part.
+    key: str
+    #: Its anchor, if it is given one.
+    anchor: str
+
+
+class _Attached(NamedTuple):
+    """An attachment, as what its id names."""
+
+    index: int
+    #: The part of the document its content is; -1 when that is not shown.
+    scope: int
+    presence: Presence
+
+
+_Named = TypeVar("_Named", _Target, _Definition, _Attached)
+
+
+@dataclass(frozen=True, slots=True)
+class _Scope:
+    """A part of the document with sections of its own: the body, or an attachment whose content is shown (§13.8)."""
+
+    preamble: tuple[Block, ...]
+    sections: tuple[Section, ...]
+    #: The decimal number of each section within the part.
+    numbers: tuple[str, ...]
+    #: Its attachment's index, None for the body.
+    attachment: int | None = None
+    #: When the part appears: its attachment's condition (§15.3).
+    presence: Presence = ALWAYS
+    #: The directory its paths are relative to, from the document's ("" for the document's own).
+    directory: str = ""
+    #: When each of its sections appears.
+    presences: tuple[Presence, ...] = ()
+    #: The index of the first of its sections among all the document's.
+    first: int = 0
 
 
 class Resolver:
@@ -247,8 +328,40 @@ class Resolver:
         style: Style,
         formatter: Formatter,
         base: str | None = None,
+        annexes: Annexes | None = None,
     ) -> None:
         self.tree = tree
+        self.annexes = annexes or Annexes()
+        # The parts of the document that have sections, the body first, the one being worked on, and the part each
+        # section (by its index among all of them) is in: see _structure_all.
+        self.scopes: list[_Scope] = []
+        self._scope = 0
+        # The part a text is read in and when that is present (see _in), and which of the two what is being worked
+        # out depends on (_ON_PART, _ON_PRESENCE).
+        # Or ~part while the title of that part is (_title_reader).
+        self._reader = 0
+        self._when: Presence = ALWAYS
+        self._depends = 0
+        self._section_scopes: list[int] = []
+        self._starts: dict[int, int] = {}  # the first number of each attachment's sections (AttachmentPart.start)
+        # The titles shown elsewhere (see _titled).
+        self._titles_kept: dict[_Title, str] = {}
+        # Those being worked out, how many are inside one another, and how many terms are open around the innermost.
+        self._titles_pending: dict[_Title, int] = {}
+        self._titles_open = 0
+        self._terms_below = 0
+        # Titles, terms and headings that are being worked out are counted from the outermost: the count at each open
+        # heading, and the least at which what is read since was cut short, since that one was open (0: by a limit on
+        # how many are). What a title reads is kept, for others to show, only if nothing outside it cut it (see _spare).
+        self._opened = 0
+        self._stack_opened: list[int] = []
+        self._cut_at = _UNCUT
+        # The ids of the references the validator reports as broken, once asked for (see _ref).
+        self._reported_broken: frozenset[str] | None = None
+        # The work done on titles, that thrown away, and whether one was left short for it.
+        self._title_nodes = self._title_waste = 0
+        self._titles_short = False
+        self.restart = style.attachments.numbering == "restart"
         # The directory of the document relative to the document root (§2.3),
         # or None when there is no root: the containment rule is then not checked.
         self.base = base
@@ -265,21 +378,19 @@ class Resolver:
         self.line: int | None = None
         # The lines of frontmatter keys (once the document is checked against its source).
         self.key_line = KeyLines(document)
-        # A definition id -> the line of its first {{def:}} in the body (see
-        # _survey), where its term's text is worked out.
-        self.term_lines: dict[str, int | None] = {}
-        self.targets: dict[str, _Target] = {}
+        # Every unit an identifier is on, the first in each part of the document.
+        self.targets: dict[str, list[_Target]] = {}
         self.used_anchors: set[str] = set()
         # For render-ref-ambiguous: every designation a numbered unit — a
         # section, a paragraph, a list item — reads as, with each unit's slot.
-        self.designation_slots: dict[str, list[_Slot]] = {}
+        self.designation_slots: dict[tuple[int, str], list[_Slot]] = {}
         questions = self.metadata.questions
         self.questions: dict[str, Any] = questions if isinstance(questions, dict) else {}
         self.inconsistent_placeholders: set[str] = set()
-        # A definition id -> the first {{def:}} of it in the body (see _survey),
+        # A definition id -> the first {{def:}} of it in each part of the document (see _survey),
         # and -> the plain text of its term as rendered there, worked out the
         # first time a {{term:}} needs it (see _term_text).
-        self.term_sources: dict[str, DefinitionSource] = {}
+        self.definitions: dict[str, list[_Definition]] = {}
         self.term_texts: dict[str, list[_TermText]] = {}
         # The same for the text-only pass before the targets are known, and
         # for the validator's term text where a definition is not in the body.
@@ -323,17 +434,30 @@ class Resolver:
         self._section_index: int | None = None
         # How many item and paragraph unit ids have been given out (see _unit).
         self._units = 0
-        self.attachment_anchors: dict[str, str | None] = {}
-        self.section_presences: list[Presence] = []
+        # The attachments of each id (attachments that exclude each other may share one, §15.4), and by index: what is
+        # unique to it in the anchors of its content, and the anchor of its title.
+        self.attached: dict[str, list[_Attached]] = {}
+        self._part_names: list[str] = []
+        # By attachment, None for the body: the number of the part (in scopes) that is its content.
+        self._scope_of: dict[int | None, int] = {}
+        # Which of several units of one name is meant, by where (see _meant).
+        self._chosen: dict[tuple[int, int, int, Presence], int] = {}
+        self.attachment_anchors: dict[int, str | None] = {}
+        # What _clashes looks through, by part of the document and designation, and the parts of each title, None until
+        # it can be asked (see _gather_titles).
+        self._pools: dict[tuple[tuple[int, ...], str], _Pool] = {}
+        self._same_title: dict[str, list[int]] | None = None
 
     # -- entry point ----------------------------------------------------------
 
     def run(self) -> RenderTree:
         self._references()
+        self.scopes = self._parts()
+        self._name_attachments()
         self._survey()
-        attachments = self._attachments()
+        shown = self._attachments()
         anchors = set(self.used_anchors)
-        sections, preamble = self._structure_all(None)
+        sections, preambles = self._structure_all(None)
         if self.textual and self._reads_references(sections):
             # §13.3: a section is designated by its heading as rendered, which
             # may hold references to sections, items and paragraphs, all
@@ -344,16 +468,26 @@ class Resolver:
             designations = self._designate(sections)
             if designations != [section.designation for section in sections]:
                 self.used_anchors = anchors
-                self.targets, self.designation_slots, self.section_presences = {}, {}, []
-                sections, preamble = self._structure_all(designations)
+                self.targets, self.designation_slots, self._chosen = {}, {}, {}
+                sections, preambles = self._structure_all(designations)
         self._section_texts = [section.designation or "" for section in sections]
         self._stage = _FINAL
+        self._gather_titles(index for index, _ in shown)
         resolve = self._resolve_inlines
         # In document order, so that the first of several definitions of a
         # term is the one that keeps its anchor.
-        preamble = tuple(self._resolve_block(block) for block in preamble)
-        sections = tuple(self._resolve_section(section) for section in sections)
-        attachments = tuple(self._resolve_attachment(index, a) for index, a in enumerate(attachments))
+        resolved_parts: list[tuple[tuple[Block, ...], tuple[Section, ...]]] = []
+        for index in range(len(self.scopes)):
+            scope = self.scopes[index]
+            with self._in(index):
+                resolved_parts.append((
+                    tuple(self._resolve_block(block) for block in preambles[index]),
+                    tuple(self._resolve_section(section, presence) for section, presence in
+                          zip(sections[scope.first:scope.first + len(scope.sections)], scope.presences,
+                              strict=True))))
+        preamble, body = resolved_parts[0]
+        contents = {scope.attachment: part for scope, part in zip(self.scopes, resolved_parts, strict=True)}
+        attachments = tuple(self._resolve_attachment(index, part, contents.get(index)) for index, part in shown)
         with self._at(self.key_line("title")):
             title = resolve(self.tree.title)
         with self._at(self.key_line("subtitle")):
@@ -366,14 +500,14 @@ class Resolver:
             subtitle=subtitle,
             locale=self.formatter.tag,
             preamble=preamble,
-            sections=sections,
+            sections=body,
             header=self._header(effective_date, version),
             version=plain_text(version),
             effective_date=plain_text(effective_date),
             sides=self._sides() if self.style.title_block.parties else (),
             attachments=attachments,
             attachments_label=self.labels.attachments or "",
-            contents=self._contents(sections, attachments),
+            contents=self._contents(body, attachments),
             contents_label=self.labels.contents or "",
             formats=self._formats(),
             colon=self.labels.colon or "",
@@ -387,29 +521,137 @@ class Resolver:
                 "heading": self.labels.signatures or "",
             },
         )
+        if self._titles_short:
+            # Once, whenever it was: what is read before the last pass may be what a reference shows.
+            with self._at(self.key_line("attachments")):
+                self._warn("render-title-limit", "Titles of attachments show each other too deeply or too often to resolve "
+                                                 "fully; some show the attachment's id.")
         # A {{term:}} links to its definition only if that definition was
         # given an anchor: definitions in titles or alt text are not, and a
-        # definition may live in an attachment or an amended original.
+        # definition may live in an attachment that is not shown or an amended original.
         return map_tree_inlines(resolved, self._settle_term_target)
 
-    def _structure_all(self, designations: list[str] | None) -> tuple[tuple[Section, ...], tuple[Block, ...]]:
-        """The preamble and the sections, numbered and labelled; under the
-        ``none`` scheme with the section *designations* worked out by
-        :meth:`_designate`, or else the headings' text alone."""
+    def _parts(self) -> list[_Scope]:
+        """The body, then each attachment whose content is shown, in declared order."""
+        index = self.result.index
+        parts = [_Scope(self.tree.preamble, self.tree.sections, tuple(s.number for s in index.sections))]
+        for at, annex in sorted(self.annexes.drawn.items()):
+            try:
+                preamble, sections = build_annex(annex.document, annex.markers, annex.identifiers,
+                                                 language=self.tree.language, file=annex.path)
+            except DocumentError:
+                # It nests too deeply, which stops only the file it is in.
+                self.annexes = replace(
+                    self.annexes, drawn={n: other for n, other in self.annexes.drawn.items() if n != at},
+                    refused={**self.annexes.refused, at: annex.path})
+                with self._at(self.key_line("attachments", at, "file")):
+                    record(self._found(
+                        "render-not-processed", "error",
+                        f"{shown(self.metadata.attachments[at], annex.path)} is not rendered: it nests lists, quotes, "
+                        f"and inline formatting more than {MAX_NESTING} levels deep."), self.diagnostics)
+                continue
+            parts.append(_Scope(preamble, sections, annex.numbers, at,
+                                self._presence(self.metadata.attachments[at].when), annex.path.rpartition("/")[0]))
+        starts = accumulate((len(part.sections) for part in parts), initial=0)
+        return [replace(part, presences=self._section_presences(part), first=first)
+                for part, first in zip(parts, starts, strict=False)]
+
+    def _name_attachments(self) -> None:
+        scopes = self._scope_of = {scope.attachment: number for number, scope in enumerate(self.scopes)}
+        for index, attachment in enumerate(self.metadata.attachments):
+            known = self.attached.setdefault(attachment.id, [])
+            known.append(_Attached(index, scopes.get(index, -1), self._presence(attachment.when)))
+            # No identifier is empty, so the name of a later one reads as nothing else does in an anchor.
+            self._part_names.append(attachment.id if len(known) == 1 else f"{attachment.id}::{len(known)}")
+
+    def _section_presences(self, scope: _Scope) -> tuple[Presence, ...]:
+        """When each section of *scope* appears (§15.3): its own level as written, clamped to 1-5 (§4.1), decides which
+        sections enclose it."""
+        out: list[Presence] = []
+        around: dict[int, Presence] = {}  # level -> presence of the open section
+        for section in scope.sections:
+            level = min(max(section.level, 1), 5)
+            around = {lvl: p for lvl, p in around.items() if lvl < level}
+            enclosing = around[max(around)] if around else scope.presence
+            around[level] = enclosing | self._presence(section.condition)
+            out.append(around[level])
+        return tuple(out)
+
+    @contextmanager
+    def _in(self, scope: int, *, reader: int | None = None, when: Presence | None = None) -> Iterator[None]:
+        """Work on what is written in part *scope* of the document (:attr:`scopes`): what an identifier names there
+        (:meth:`_target`) and what a path is relative to. It is read there too, which decides how a reference is
+        written (§13.3), unless *reader* is another part: the text of a term is shown wherever the term is used. It
+        is present *when*, by default as the part is."""
+        outer = self._scope, self._reader, self._when
+        self._scope, self._reader = scope, scope if reader is None else reader
+        self._when = when if when is not None else self.scopes[scope].presence if self.scopes else ALWAYS
+        try:
+            yield
+        finally:
+            self._scope, self._reader, self._when = outer
+
+    @contextmanager
+    def _present(self, presence: Presence) -> Iterator[None]:
+        """Work on what is present only when *presence* holds as well as what is around it."""
+        outer, self._when = self._when, self._when | presence
+        try:
+            yield
+        finally:
+            self._when = outer
+
+    def _site(self) -> tuple[int | None, Presence | None]:
+        """Where what is being worked out reads as it does: of the part it is read in and when, what it depends on."""
+        return (self._reader if self._depends & _ON_PART else None,
+                self._when if self._depends & _ON_PRESENCE else None)
+
+    def _structure_all(self, designations: list[str] | None
+                       ) -> tuple[tuple[Section, ...], list[tuple[Block, ...]]]:
+        """Every section of the document, part after part (:attr:`scopes`;
+        ``_section_scopes`` says which each is in), and the preamble of each
+        part, numbered and labelled; under the ``none`` scheme with the
+        section *designations* worked out by :meth:`_designate`, or else the
+        headings' text alone."""
         self._units = 0  # the same ids on every pass: they follow document order
-        sections = self._number_sections(designations)
-        self._section_index = None
-        preamble = tuple(self._structure(block, section=None, depth=0, presence=ALWAYS) for block in self.tree.preamble)
+        self._section_scopes = []
         out: list[Section] = []
-        for index, (section, presence) in enumerate(zip(sections, self.section_presences, strict=True)):
-            self._section_index = index
-            out.append(replace(section, blocks=self._structure_section(section, presence)))
+        preambles: list[tuple[Block, ...]] = []
+        ends: dict[Presence, int] = {}  # the last number of the parts so far, by when they appear
+        # Part after part, so that an identifier two of them share is the anchor of the unit in the first.
+        for number, scope in enumerate(self.scopes):
+            before = 0
+            if not self.restart:
+                before = max((end for presence, end in ends.items() if not self._exclusive(presence, scope.presence)),
+                             default=0)
+            if scope.attachment is not None:
+                self._starts[scope.attachment] = before + 1
+            last = before + max((int(n.split(".")[0]) for n in scope.numbers), default=0)
+            ends[scope.presence] = max(ends.get(scope.presence, 0), last)
+            with self._in(number):
+                self._section_index = None
+                sections = self._number_part(scope, before, len(out), designations)
+                self._section_scopes += [number] * len(sections)
+                preambles.append(tuple(self._structure_opening(block, scope) for block in scope.preamble))
+                for section, presence in zip(sections, scope.presences, strict=True):
+                    self._section_index = len(out)
+                    out.append(replace(section, blocks=self._structure_section(section, presence)))
         self._section_index = None
-        return tuple(out), preamble
+        return tuple(out), preambles
+
+    def _structure_opening(self, block: Block, scope: _Scope) -> Block:
+        """A block before the first heading of a part, which has no section to be numbered in. In an attachment such a
+        paragraph may hold an anchor, as one of a section does (§12.4); in the body it is not an anchor's place."""
+        if scope.attachment is not None and isinstance(block, Paragraph) and block.anchor_id:
+            unit = self._unit()
+            anchor = self._anchor(block.anchor_id)
+            self._register(block.anchor_id, _Target("", anchor, enumerated=False, unit=unit,
+                                                    presence=scope.presence | self._presence(block.condition)))
+            return replace(block, anchor=anchor, unit=unit)
+        return self._structure(block, section=None, depth=0, presence=scope.presence)
 
     def _formats(self) -> NumberingFormats:
         """The numbering formats in effect (``RenderTree.formats``): those the
-        labels and designations were made with (:meth:`_number_sections`,
+        labels and designations were made with (:meth:`_number_part`,
         :meth:`_structure_list`, :meth:`_number_paragraph`)."""
         return formats_of(self.style)
 
@@ -426,10 +668,11 @@ class Resolver:
         directly or through other terms, or in the validator's own text of
         such a term where its definition is not in the body (that text is
         what the term shows then). Without one, the text-only reading of a
-        heading is its designation. A value of the frontmatter a heading
-        shows (``{{party:}}``, ``{{attach:}}``) is not read for one."""
+        heading is its designation. The titles of attachments it shows are
+        read for one too, another value of the frontmatter (``{{party:}}``) is not."""
         lookup = self.result.index.definition_lookup
         seen: set[str] = set()
+        titles: set[str] = set()
         pending = [section.title for section in sections]
         while pending:
             for inline in _walk(pending.pop()):
@@ -438,11 +681,15 @@ class Resolver:
                 directive = inline.directive
                 if directive.name == "ref":
                     return True
+                if directive.name == "attach" and directive.positional and directive.positional not in titles:
+                    titles.add(directive.positional)
+                    pending += [plain_inlines(self.metadata.attachments[attached.index].title)
+                                for attached in self.attached.get(directive.positional, ())]
                 if directive.name == "term" and directive.positional and directive.positional not in seen:
                     seen.add(directive.positional)
-                    source = self.term_sources.get(directive.positional)
-                    if source is not None:
-                        pending.append(source.children)
+                    known = self.definitions.get(directive.positional)
+                    if known:
+                        pending += [definition.source.children for definition in known]
                     elif "{{" in (lookup.get(directive.positional) or ""):
                         return True
         return False
@@ -508,6 +755,7 @@ class Resolver:
         provisional = self._provisional[index]
         if index in self._stack:
             self._cycles.append(index)
+            self._cut_at = min(self._cut_at, self._stack_opened[self._stack.index(index)])
             return provisional
         if len(self._stack) >= _MAX_DESIGNATION_DEPTH or self._nest - self._nest_base >= _MAX_NEST:
             self._limit_hit()
@@ -517,12 +765,21 @@ class Resolver:
         # reads depends on where it was asked for (see _while_open).
         around = set(self._terms_open)
         outer_cut, self._cut = self._cut, set()
+        cut_at, self._cut_at, before = self._cut_at, _UNCUT, self._title_nodes
         self._stack.append(index)
+        self._opened += 1
+        self._stack_opened.append(self._opened)
         try:
-            text = self._title_text(self._titles[index])
+            number = self._section_scopes[index]
+            scope = self.scopes[number]
+            with self._in(number, when=scope.presences[index - scope.first]):
+                text = self._title_text(self._titles[index])
         finally:
             self._stack.pop()
+            self._stack_opened.pop()
+            self._opened -= 1
             cut, self._cut = self._cut, outer_cut | (self._cut & around)
+            self._cut_at = min(cut_at, self._cut_at)
         if len(text) > _MAX_DESIGNATION_TEXT and text != provisional:
             self._limit_hit(index)
             text = provisional
@@ -530,7 +787,10 @@ class Resolver:
             # Not kept: it is worked out afresh where no such term is open. The
             # heading reads through itself by way of the term, a circle.
             self._cycles.append(index)
+            self._cut_at = 0  # so that no title that reads this is kept either
             return text
+        if self._titles_open and self._cut_at == 0 and self._spare(before):
+            return text  # nor is one cut for being inside so many titles: it has a turn of its own
         self._memo[index] = text
         return text
 
@@ -538,6 +798,8 @@ class Resolver:
         """Note, while designations are worked out, that a limit was reached
         in section *index*, else in the one being read."""
         self._limited = True
+        if index is None:
+            self._cut_at = 0
         if self._limited_at is None:
             self._limited_at = index if index is not None else self._stack[-1] if self._stack else None
 
@@ -552,8 +814,8 @@ class Resolver:
             designation = _compose(target.parts, self._cut_text(base))
         return designation
 
-    def _resolve_section(self, section: Section) -> Section:
-        with self._at(section.line):
+    def _resolve_section(self, section: Section, presence: Presence) -> Section:
+        with self._at(section.line), self._present(presence):
             return replace(
                 section,
                 title=self._resolve_inlines(section.title),
@@ -561,16 +823,23 @@ class Resolver:
                 condition_label=self._condition(section.condition),
             )
 
-    def _resolve_attachment(self, index: int, attachment: AttachmentPart) -> AttachmentPart:
-        with self._at(self.key_line("attachments", index, "title")):
-            return replace(attachment, title=self._resolve_inlines(attachment.title))
+    def _resolve_attachment(self, index: int, attachment: AttachmentPart,
+                            content: tuple[tuple[Block, ...], tuple[Section, ...]] | None) -> AttachmentPart:
+        """The *attachment* declared at *index*, with its resolved *content* when that is shown."""
+        preamble, sections = content or (attachment.preamble, ())
+        with self._at(self.key_line("attachments", index, "title")), \
+                self._in(0, reader=self._title_reader(index),
+                         when=self._presence(self.metadata.attachments[index].when)):
+            return replace(attachment, title=self._resolve_inlines(attachment.title), preamble=preamble,
+                           sections=sections, start=self._starts.get(index, 1))
 
     def _contents(
         self, sections: tuple[Section, ...], attachments: tuple[AttachmentPart, ...],
     ) -> tuple[ContentsEntry, ...]:
         """The table of contents, when the style enables it: every section
         whose number is at most *depth* levels deep, indented by that depth,
-        then the attachment placeholders under the attachments heading."""
+        then the attachments under the attachments heading, each with its own
+        sections below its title, as deep."""
         settings = self.style.contents
         if not settings.enabled:
             return ()
@@ -586,10 +855,15 @@ class Resolver:
             if self.labels.attachments:
                 entries.append(ContentsEntry(1, None, (Text(self.labels.attachments),), ATTACHMENTS_ANCHOR))
                 level = 2
-            entries += [
-                ContentsEntry(level, None, unlinked(attachment.title), attachment.anchor, attachment.condition_label)
-                for attachment in attachments
-            ]
+            for attachment in attachments:
+                entries.append(ContentsEntry(level, None, unlinked(attachment.title), attachment.anchor,
+                                             attachment.condition_label))
+                entries += [
+                    ContentsEntry(level + section.level, section.label, unlinked(section.title), section.anchor,
+                                  section.condition_label, section.unit)
+                    for section in attachment.sections
+                    if level + section.level <= settings.depth
+                ]
         return tuple(entries)
 
     def _settle_term_target(self, inline: Inline) -> Inline:
@@ -603,19 +877,63 @@ class Resolver:
         defined term reads as, for ``{{term:}}`` (§7.3): the term's own text is worked out
         later, by :meth:`_term_text`, when its references can be resolved."""
         types: dict[str, set[str]] = {}
-        for inline in iter_tree_inlines(self.tree):
-            if isinstance(inline, DefinitionSource):
-                # The first definition of an id is the one the validator's
-                # lookup and the anchor keep.
-                self.term_sources.setdefault(self._definition_id(inline), inline)
-            elif isinstance(inline, DirectiveSource):
-                directive = inline.directive
-                if directive.name == "placeholder" and directive.positional and not directive.malformed:
-                    types.setdefault(directive.positional, set()).add(self._placeholder_type(directive))
+        # A frontmatter string has no line of its own here (one of a definition is that of the first in the body).
+        for inline in iter_tree_inlines(replace(self.tree, preamble=(), sections=())):
+            self._survey_inline(inline, None, 0, ALWAYS, types)
+        for number, scope in enumerate(self.scopes):
+            for block in scope.preamble:
+                for inline, line, presence in self._written(block, None, scope.presence):
+                    self._survey_inline(inline, line, number, presence, types)
+            for section, around in zip(scope.sections, scope.presences, strict=True):
+                for inline in iter_inlines(section.title):
+                    self._survey_inline(inline, section.line, number, around, types)
+                for block in section.blocks:
+                    for inline, line, presence in self._written(block, section.line, around):
+                        self._survey_inline(inline, line, number, presence, types)
         self.inconsistent_placeholders = {pid for pid, found in types.items() if len(found) > 1}
-        for inline, line in iter_located_body_inlines(self.tree):
-            if isinstance(inline, DefinitionSource):
-                self.term_lines.setdefault(self._definition_id(inline), line)
+
+    def _survey_inline(self, inline: Inline, line: int | None, scope: int, presence: Presence,
+                       types: dict[str, set[str]]) -> None:
+        if isinstance(inline, DefinitionSource):
+            # The first definition of an id in a part is the one the validator's lookup and the anchor keep; attachments
+            # of which only one is ever present may each hold one (§15.4).
+            identifier = self._definition_id(inline)
+            known = self.definitions.setdefault(identifier, [])
+            if not known or known[-1].scope != scope:
+                key, anchor = identifier, DEFINITION_ANCHOR_PREFIX + identifier
+                at = self.scopes[scope].attachment
+                if known and at is not None:
+                    key, anchor = f"{identifier}\0{scope}", self._scoped_anchor(at, anchor)
+                known.append(_Definition(inline, line, scope, presence, key, anchor))
+            elif known[-1].line is None:
+                known[-1] = known[-1]._replace(line=line)
+        elif isinstance(inline, DirectiveSource):
+            directive = inline.directive
+            if directive.name == "placeholder" and directive.positional and not directive.malformed:
+                types.setdefault(directive.positional, set()).add(self._placeholder_type(directive))
+
+    def _written(self, block: Block, line: int | None, presence: Presence
+                 ) -> Iterator[tuple[Inline, int | None, Presence]]:
+        """Every inline inside *block* with its line (:func:`iter_located_block_inlines`) and when it appears."""
+        line = getattr(block, "line", None) or line
+        match block:
+            case List(items=items):
+                for item in items:
+                    inner = presence | self._presence(item.condition)
+                    for child in item.blocks:
+                        yield from self._written(child, item.line or line, inner)
+            case Quote(blocks=blocks) | DraftingNote(blocks=blocks):
+                for child in blocks:
+                    yield from self._written(child, line, presence)
+            case _:
+                if isinstance(block, Paragraph):
+                    presence |= self._presence(block.condition)
+                for inline, at in iter_located_block_inlines(block, line):
+                    yield inline, at, presence
+
+    def _definition(self, definition_id: str) -> _Definition | None:
+        """The definition a ``{{term:}}`` means where it is written, chosen as :meth:`_target` chooses."""
+        return self._meant(self.definitions.get(definition_id))
 
     @contextmanager
     def _at(self, line: int | None) -> Iterator[None]:
@@ -640,19 +958,59 @@ class Resolver:
         (§15.4), and the first keeps the anchor. A name from the document
         never holds a colon (an Error the validator reports): that form is
         kept for the renderer's own *generated* anchors, so none can clash."""
-        if not name or name in self.used_anchors or (":" in name and not generated):
+        if not name or (":" in name and not generated):
             return None
+        if name in self.used_anchors:
+            # Attachments that never appear together may hold the same identifiers: each has anchors of its own.
+            at = self.scopes[self._scope].attachment if self.scopes else None
+            if at is None or generated or any(t.scope == self._scope for t in self.targets.get(name, ())):
+                return None
+            return self._anchor(self._scoped_anchor(at, name), generated=True)
         self.used_anchors.add(name)
         return name
 
+    def _scoped_anchor(self, attachment: int, name: str) -> str:
+        """The anchor of what is *name* in an attachment, where an earlier part of the document has that name."""
+        return f"ld:{self._part_names[attachment]}:{name}"
+
     def _register(self, identifier: str, target: _Target) -> None:
-        if identifier and identifier not in self.targets:
-            self.targets[identifier] = target
+        if identifier:
+            known = self.targets.setdefault(identifier, [])
+            if all(other.scope != self._scope for other in known):
+                known.append(replace(target, scope=self._scope) if self._scope else target)
+
+    def _target(self, identifier: str) -> _Target | None:
+        """What *identifier* names where it is written (:meth:`_meant`)."""
+        return self._meant(self.targets.get(identifier))
+
+    def _meant(self, known: list[_Named] | None) -> _Named | None:
+        """Which of the units of one name in different parts of the document is meant where that is written. Units that
+        never appear together may share a name (§15.4), so it is one that can appear when the reference does, that of
+        the reference's own part first; where none can, its own part's, or the first."""
+        if not known:
+            return None
+        if len(known) == 1:
+            return known[0]
+        self._depends |= _ON_PRESENCE
+        # Worked out once for a part and a presence, while the units of the name are the same: a document may refer to one
+        # any number of times.
+        site = id(known), len(known), self._scope, self._when
+        position = self._chosen.get(site)
+        if position is None:
+            own = next((at for at, unit in enumerate(known) if unit.scope == self._scope), None)
+            if own is not None and not self._exclusive(known[own].presence, self._when):
+                position = own
+            else:
+                position = next((at for at, unit in enumerate(known) if not self._exclusive(unit.presence, self._when)),
+                                own or 0)
+            self._chosen[site] = position
+        return known[position]
 
     # -- structure: numbering, labels, anchors ---------------------------------
 
-    def _number_sections(self, designations: list[str] | None = None) -> list[Section]:
-        """Number the sections, and record each one's presence (§15.3).
+    def _number_part(self, scope: _Scope, before: int, first: int, designations: list[str] | None) -> list[Section]:
+        """The sections of *scope*, numbered on from *before*; *first* is the index of the first of them among all
+        the document's.
 
         The numbers are the validator's own (``result.index.sections``),
         so a rendered number and a reference to it always agree with the
@@ -665,27 +1023,27 @@ class Resolver:
         Under the ``none`` scheme a section's designation is given in
         *designations* once they are worked out (:meth:`_designate`); until
         then it is the heading's text-only reading.
+
+        Each part of the document is numbered in itself, and its numbers are
+        then either left so or, under ``attachments.numbering: continue``,
+        moved past the highest number before them that can appear together
+        with them (§13.8): attachments of which only one is ever present
+        begin at the same number.
         """
         levels = heading_levels(self.style.numbering)
-        presences: dict[int, Presence] = {}  # level -> presence of the open section
         open_units: list[tuple[int, str]] = []  # (level, unit) of the sections a section is inside
         first_unit: dict[str, str] = {}  # section number -> unit of the first section that has it
         out: list[Section] = []
-        for index, (section, indexed) in enumerate(zip(self.tree.sections, self.result.index.sections, strict=True)):
-            # The heading's own level, clamped to 1-5 (§4.1), decides which
-            # sections enclose it, and so its presence (§15.3).
-            level = min(max(section.level, 1), 5)
-            enclosing = max((lvl for lvl in presences if lvl < level), default=None)
-            presences = {lvl: p for lvl, p in presences.items() if lvl < level}
-            presences[level] = (presences[enclosing] if enclosing is not None else ALWAYS) | self._presence(section.condition)
-            self.section_presences.append(presences[level])
-            parts = [int(part) for part in indexed.number.split(".")]
+        for index, (section, decimal, presence) in enumerate(
+                zip(scope.sections, scope.numbers, scope.presences, strict=True), start=first):
+            parts = [int(part) for part in decimal.split(".")]
+            parts[0] += before
             if self.textual:
                 label = None
                 if designations is not None:
                     designation = designations[index]
                 else:
-                    with self._at(section.line):
+                    with self._at(section.line), self._present(presence):
                         designation = self._title_text(section.title)
             else:
                 designation = ""
@@ -696,11 +1054,12 @@ class Resolver:
                 fmt = levels[min(len(parts), len(levels)) - 1]
                 label = fill(fmt.label, n=format_counter(parts[-1], fmt.counter), path=designation)
             anchor = self._anchor(section.identifier)
-            # Sections with one number are alternatives (the validator's).
-            slot = _Slot(_SECTIONS, indexed.number, presences[level], "section", section.identifier)
+            # Sections of one part with one number are alternatives (the validator's).
+            slot = _Slot(_SECTIONS, (self._scope, decimal), presence, "section", section.identifier)
             self._record(designation, slot)
             unit = _section_unit(index)
-            self._register(section.identifier, _Target(designation, anchor, slot=slot, section_index=index, unit=unit))
+            self._register(section.identifier, _Target(designation, anchor, slot=slot, section_index=index, unit=unit,
+                                                       presence=presence))
             rendered = min(len(parts), 5)
             # The section a section is under is the nearest one above it with
             # a smaller number of parts: a skipped level is no section.
@@ -708,10 +1067,10 @@ class Resolver:
                 open_units.pop()
             parent = open_units[-1][1] if open_units else None
             open_units.append((rendered, unit))
-            first = first_unit.setdefault(indexed.number, unit)
+            holder = first_unit.setdefault(decimal, unit)
             out.append(replace(section, level=rendered, label=label, designation=designation, anchor=anchor,
                                unit=unit, number=None if self.textual else parts[-1], parent_unit=parent,
-                               shares_number_with=first if first != unit and not self.textual else None))
+                               shares_number_with=holder if holder != unit and not self.textual else None))
         return out
 
     def _presence(self, condition: str) -> Presence:
@@ -742,6 +1101,7 @@ class Resolver:
             self._nest += 1
             try:
                 for inline in inlines:
+                    self._title_nodes += self._titles_open > 0
                     if self._repeating:
                         self._term_work += 1
                     match inline:
@@ -791,11 +1151,12 @@ class Resolver:
             label = fill(fmt.label, n=n, section=base, path=designation)
             slot = _Slot(counter, number, presence, "paragraph", block.anchor_id)
             target = _Target(designation, None, slot=slot, section_index=self._section_index,
-                             parts=((fmt.ref, n),), unit=unit)
+                             parts=((fmt.ref, n),), unit=unit, presence=presence)
             self._record(designation, slot)
         else:
             label = None
-            target = _Target(base, None, enumerated=False, section_index=self._section_index, unit=unit)
+            target = _Target(base, None, enumerated=False, section_index=self._section_index, unit=unit,
+                             presence=presence)
         anchor = self._anchor(block.anchor_id)
         if block.anchor_id:
             self._register(block.anchor_id, replace(target, anchor=anchor))
@@ -864,16 +1225,17 @@ class Resolver:
                 label = fill(fmt.label, n=n, section=base, path=designation)
                 item_parts = (*parts, (fmt.ref, n))
                 target = _Target(designation, None, section_index=self._section_index, parts=item_parts,
-                                 unit=unit)
+                                 unit=unit, presence=inner)
                 if not quoted:
                     slot = _Slot(counter, index, inner, "item", item.anchor_id)
                     target = replace(target, slot=slot)
                     self._record(designation, slot)
             else:
                 designation, label, item_parts = parent, None, parts
-                target = _Target(base, None, enumerated=False, section_index=self._section_index, unit=unit)
+                target = _Target(base, None, enumerated=False, section_index=self._section_index, unit=unit,
+                                 presence=inner)
             anchor = self._anchor(item.anchor_id)
-            if item.anchor_id and section is not None:
+            if item.anchor_id and (section is not None or self.scopes[self._scope].attachment is not None):
                 self._register(item.anchor_id, replace(target, anchor=anchor))
             siblings: dict[tuple[str, str] | None, _Counter] = {}
             children = tuple(
@@ -899,7 +1261,9 @@ class Resolver:
         resolve = self._resolve_inlines
         match block:
             case Paragraph():
-                return replace(block, inlines=resolve(block.inlines), condition_label=self._condition(block.condition))
+                with self._present(self._presence(block.condition)):
+                    inlines = resolve(block.inlines)
+                return replace(block, inlines=inlines, condition_label=self._condition(block.condition))
             case List(items=items):
                 return replace(block, items=tuple(self._resolve_item(item) for item in items))
             case Quote(blocks=blocks):
@@ -915,7 +1279,7 @@ class Resolver:
                 return block
 
     def _resolve_item(self, item: ListItem) -> ListItem:
-        with self._here(item.line):
+        with self._here(item.line), self._present(self._presence(item.condition)):
             return replace(item, blocks=tuple(self._resolve_block(child) for child in item.blocks),
                            condition_label=self._condition(item.condition))
 
@@ -971,15 +1335,17 @@ class Resolver:
         return tuple(out)
 
     def _resolve_inline(self, inline: Inline) -> Inline | tuple[Inline, ...] | None:
+        self._title_nodes += self._titles_open > 0
         if self._repeating:
             self._term_work += 1
         match inline:
             case DirectiveSource(directive=directive):
                 return self._directive(directive)
             case DefinitionSource(children=children):
-                identifier = self._definition_id(inline)
+                known = self.definitions.get(self._definition_id(inline), ())
+                mine = next((definition for definition in known if definition.scope == self._scope), None)
                 return DefinedTerm(self._resolve_inlines(children),
-                                   self._anchor(DEFINITION_ANCHOR_PREFIX + identifier, generated=True),
+                                   self._anchor(mine.anchor, generated=True) if mine is not None else None,
                                    self.style.definitions.style)
             case Emphasis(children=children):
                 return Emphasis(self._resolve_inlines(children))
@@ -988,7 +1354,7 @@ class Resolver:
             case Link(href=href, children=children, title=title):
                 if href.strip() and not is_link_target(href):
                     self._link_refused(href)
-                return replace(inline, children=self._resolve_inlines(children),
+                return replace(inline, href=self._link(href), children=self._resolve_inlines(children),
                                title=self._resolve_inlines(_attribute_text(title)))
             case Image(src=src, children=children, title=title):
                 alt = self._resolve_inlines(_attribute_text(children))
@@ -1005,9 +1371,25 @@ class Resolver:
                     # fetched or embedded. Its alt text stands in; the finding is
                     # the validator's where it made it (``covered_by``).
                     return alt
-                return replace(inline, children=alt, title=self._resolve_inlines(_attribute_text(title)))
+                return replace(inline, src=rebased(src, self._directory), children=alt,
+                               title=self._resolve_inlines(_attribute_text(title)))
             case _:
                 return inline
+
+    def _link(self, href: str) -> str:
+        """*href* as the document writes it: a path from the document, and a link to an identifier (``#name``) to the
+        anchor of the unit that is meant where it is written, which has another where an earlier part of the document
+        holds that name."""
+        if not href.startswith("#"):
+            return rebased(href, self._directory)
+        name = unquote(href[1:])
+        target = self._target(name)
+        if target is not None:
+            anchor = target.anchor
+        else:
+            attached = self._meant(self.attached.get(name))
+            anchor = self.attachment_anchors.get(attached.index) if attached is not None else None
+        return href if anchor is None or anchor == name else f"#{anchor}"
 
     def _definition_id(self, source: DefinitionSource) -> str:
         return source.directive.positional or slugify_identifier(source.term)
@@ -1021,21 +1403,34 @@ class Resolver:
         return _HANDLERS[name](self, directive, directive.positional or "")
 
     def _ref(self, directive: Directive, target_id: str) -> Inline:
-        target = self.targets.get(target_id)
+        target = self._target(target_id)
         if target is None:
+            if self._stage == _FINAL and (self.annexes.drawn or self.annexes.refused) and target_id not in self.attached:
+                if self._reported_broken is None:
+                    self._reported_broken = frozenset(d.message.partition("'")[2].rpartition("'")[0]
+                                                      for d in self.result.diagnostics if d.rule == "ref-broken")
+                if target_id not in self._reported_broken:
+                    # The validator finds it in a file that is included as well as attached, or that is refused here:
+                    # neither is rendered.
+                    record(self._found("ref-broken", "error", f"Broken section reference: '{printable(target_id)}'."),
+                           self.diagnostics)
             return FailureMarker(f"[BROKEN REF: {target_id}]")
-        if self._stage == _DESIGNATING:
+        if self._stage != _FINAL:
             # Only the text matters: what is wrong with the reference is
             # reported where the heading is read again, not for a designation
             # that is still being worked out.
-            return CrossRef(self._reference_text(self._designation_of(target)), "")
+            before, text, after = self._scoped(target, self._designation_of(target) if self._stage == _DESIGNATING else
+                                               target.designation[:_MAX_DESIGNATION_TEXT])
+            return CrossRef(before + text + after, "")
         if not target.enumerated:
+            reads = f"its section's designation, '{target.designation}'" if target.section_index is not None else \
+                "the title of its attachment, since it stands before the first heading there"
             self._warn(
                 "ref-not-enumerated",
                 f"'{{{{ref: {target_id}}}}}' targets an item or paragraph that the style does not number; "
-                f"it renders as its section's designation, '{target.designation}' (§6.3).",
+                f"it renders as {reads} (§6.3).",
             )
-        elif target.slot is not None and (clashes := self._clashes(target.slot, target.designation)):
+        elif target.slot is not None and (clashes := self._clashes(target)):
             self._warn("render-ref-ambiguous", self._ambiguity_message(target_id, target, clashes))
         designation = target.designation
         if len(designation) > _MAX_DESIGNATION_TEXT:
@@ -1043,8 +1438,144 @@ class Resolver:
                 designation = _compose(target.parts, self._cut_text(self._section_texts[target.section_index]))
             else:
                 designation = self._cut_text(designation)
-        return CrossRef(self._reference_text(designation), target.anchor or "", target.unit,
-                        None if target.section_index is None else _section_unit(target.section_index))
+        before, text, after = self._scoped(target, designation)
+        if not designation and target.scope:
+            # There is no number to build the reference from: it is the attachment's title.
+            return CrossRef(text, target.anchor or "")
+        return CrossRef(before + text + after, target.anchor or "", target.unit,
+                        None if target.section_index is None else _section_unit(target.section_index), before, after)
+
+    def _scoped(self, target: _Target, designation: str) -> tuple[str, str, str]:
+        """A reference to *target*, which is designated *designation*: what stands before it, the reference
+        (:meth:`_reference_text`), and what stands after it. Where each attachment is numbered on its own, a
+        reference from one part of the document into another says which part it means, by the title of the attachment
+        or of the document (§13.3): "2.1" is a number in each of them. What stands in an attachment before its
+        first heading and has no number of its own is referred to by the attachment's title alone."""
+        if len(self.scopes) > 1:
+            self._depends |= _ON_PART
+        if not designation and target.scope:
+            return "", self._scope_title(target.scope) or self._reference_text(designation), ""
+        text = self._reference_text(designation)
+        elsewhere = self._says_part(target.scope) and (self.restart or target.section_index is None)
+        title = self._scope_title(target.scope) if elsewhere else ""
+        if not title:
+            return "", text, ""
+        before, _, after = self.style.references.scoped.partition("{reference}")
+        fill = {"scope": title, "reference": text}
+        return fill_fields(before, fill), text, fill_fields(after, fill)
+
+    def _title_reader(self, attachment: int | None) -> int:
+        """Where the title of *attachment* (None: the document's) is read (:attr:`_reader`): ``~part`` for the title of that
+        part, 0 for the title of an attachment that is no part."""
+        return ~self._scope_of.get(attachment, 0)
+
+    def _says_part(self, scope: int) -> bool:
+        """Whether a reference written here into part *scope* says which part that is. A title does so for any but the
+        document, whose text it is, and the part it is the title of: it would be in itself. It reads so wherever it is
+        shown, as the heading of its part does."""
+        return scope not in ((0, ~self._reader) if self._reader < 0 else (self._reader,))
+
+    def _scope_title(self, scope: int) -> str:
+        """The title of a part of the document as a reference into it shows it: the attachment's or the document's, its
+        blanks filled in, on one line, at most :data:`_MAX_DESIGNATION_TEXT` characters of it."""
+        return " ".join(self._titled(_Title(self.scopes[scope].attachment, self._stage)).split())
+
+    def _titled(self, title: _Title) -> str:
+        """The text of *title*, worked out once.
+
+        A title may show others, through ``{{attach:}}``, ``{{ref:}}`` or a term, up to :data:`_MAX_TITLE_DEPTH` inside one
+        another; past that one reads as its id, and ``render-title-limit`` says so. So does a title that shows itself, and
+        ``render-title-cycle`` says so, unless a heading is what closes the circle: under the ``none`` scheme that is the
+        heading's to cut and report (:meth:`_designation`). What a title reads where something outside it cuts it (a heading,
+        or its place in a chain too long) is not kept, up to :data:`_MAX_TITLE_WORK`: it is worked out again elsewhere."""
+        known = self._titles_kept.get(title)
+        if known is not None:
+            return known
+        opened = self._titles_pending.get(title)
+        if opened is not None and not (self._stack_opened and self._stack_opened[-1] > opened):
+            if self._stage == _FINAL and title.attachment is not None:
+                with self._at(self.key_line("attachments", title.attachment, "title")):
+                    self._warn("render-title-cycle",
+                               f"The title of attachment '{printable(self._title_source(title)[0])}' shows itself, directly "
+                               f"or through other titles or terms; where the circle closes it shows the attachment's id.")
+            self._cut_at = min(self._cut_at, opened)
+            return self._title_source(title)[0]
+        if self._titles_open >= _MAX_TITLE_DEPTH:
+            self._titles_short, self._cut_at = True, 0
+            return self._title_source(title)[0]
+        return self._title_worked_out(title)
+
+    def _title_source(self, title: _Title) -> tuple[str, str, tuple[Any, ...]]:
+        """What *title* reads inside itself, the title as written, and its place in the frontmatter."""
+        at = title.attachment
+        if at is None:
+            return "", self.metadata.title, ("title",)
+        attachment = self.metadata.attachments[at]
+        return attachment.id, attachment.title or attachment.id, ("attachments", at, "title")
+
+    def _title_worked_out(self, title: _Title) -> str:
+        """The text of *title*, with no term open: what a term's text asks for is the whole title. How deep it is inside
+        terms still counts (``_terms_below``)."""
+        at = title.attachment
+        _, written, key = self._title_source(title)
+        state = self._terms_open, self._seen, self._cut, self._depends, self._terms_below
+        pending, cut_at, before = self._titles_pending.get(title), self._cut_at, self._title_nodes
+        self._terms_below += len(self._terms_open)
+        self._terms_open, self._seen, self._cut = [], set(), set()
+        self._titles_open += 1
+        self._opened += 1
+        self._title_nodes += 1 + len(written) // 16
+        self._titles_pending[title], self._cut_at = self._opened, _UNCUT
+        try:
+            with self._in(0, reader=self._title_reader(at), when=self._presence(self.metadata.attachments[at].when)
+                          if at is not None else ALWAYS):
+                text = self._plain_value(written, *key)
+                if len(text) > _MAX_DESIGNATION_TEXT:
+                    text = text[:_MAX_DESIGNATION_TEXT].rstrip() + "\u2026"
+                    if self._stage == _FINAL:
+                        with self._at(self.key_line(*key)):
+                            self._warn("render-title-limit",
+                                       f"A reference that shows the title '{printable(text[:40])}...' shows only its first "
+                                       f"{_MAX_DESIGNATION_TEXT} characters.")
+            if self._cut_at < self._opened:
+                cut_at = min(cut_at, self._cut_at)
+                inside = self._stage == _DESIGNATING or (self._cut_at == 0 and self._opened > 1)
+                if inside and self._spare(before):
+                    return text
+            self._titles_kept[title] = text
+        finally:
+            if pending is None:
+                del self._titles_pending[title]
+            else:
+                self._titles_pending[title] = pending
+            self._titles_open -= 1
+            self._opened -= 1
+            self._cut_at = cut_at
+            self._terms_open, self._seen, self._cut, self._depends, self._terms_below = state
+        return text
+
+    def _spare(self, before: int) -> bool:
+        """Whether a text need not be kept, though it is work done again if it is read elsewhere: what was done for it, since
+        there were *before*, is counted against :data:`_MAX_TITLE_WORK`."""
+        self._title_waste += self._title_nodes - before
+        if self._title_waste < _MAX_TITLE_WORK:
+            return True
+        self._titles_short = True
+        return False
+
+    def _gather_titles(self, shown: Iterable[int]) -> None:
+        """Work out the title of every part as a reference shows it, and those of the attachments *shown* as a link shows
+        them, before any reference is resolved for good. No reference is ambiguous until the first are known, so what is
+        wrong with one in a title is said where that is read again: as the heading of its attachment, or for a link to
+        an attachment (whose text is worked out anew for that)."""
+        same_title: dict[str, list[int]] = {}
+        if len(self.scopes) > 1:
+            for number in range(len(self.scopes)):
+                same_title.setdefault(self._scope_title(number), []).append(number)
+            self._titles_kept = {title: text for title, text in self._titles_kept.items() if title.attachment in self._scope_of}
+        self._same_title = same_title
+        for index in shown:
+            self._titled(_Title(index, self._stage))
 
     def _cut_text(self, text: str) -> str:
         """*text*, a heading's designation, as a reference shows it: at most
@@ -1067,22 +1598,53 @@ class Resolver:
 
     def _record(self, designation: str, slot: _Slot) -> None:
         """Note that a numbered unit reads as *designation* (render-ref-ambiguous)."""
-        self.designation_slots.setdefault(designation, []).append(slot)
+        space = self._space(self._scope, slot.kind != "section" and self._section_index is None)
+        self.designation_slots.setdefault((space, designation), []).append(slot)
 
-    def _clashes(self, slot: _Slot, designation: str) -> list[_Slot]:
-        """The other numbered units that may read as *designation*, the one
-        *slot*'s unit reads as, in a document where both appear. Its own
+    def _space(self, scope: int, opening: bool) -> int:
+        """The part of the document whose numbers a designation in *scope* is one of: that part itself where each is
+        numbered on its own, and for what stands before a part's first heading (*opening*), whose lists start again
+        in each; else the whole document, 0."""
+        return scope if self.restart or opening else 0
+
+    def _clashes(self, target: _Target) -> list[_Slot]:
+        """The other numbered units that a reference to *target* may read as
+        well, one of each kind and presence, in a document where both appear: units of the same designation,
+        in the same part of the document where each is numbered on its own, or
+        in one of the same title when the reference names it. Its own
         alternatives share its number and are not others; a second use of
         its identifier is left to the validator (anchor-duplicate). A hint,
         not a proof: units under exclusive conditions never appear together
         (§15.4), but where the reference itself stands is not considered."""
-        slots = self.designation_slots.get(designation, [])
-        own = [other.presence for other in slots if other.key == slot.key]
-        return [
-            other for other in slots
-            if other.key != slot.key and not (slot.anchor and other.anchor == slot.anchor)
-            and any(not self._exclusive(presence, other.presence) for presence in own)
-        ]
+        slot, designation = target.slot, target.designation
+        assert slot is not None
+        if self._same_title is None:
+            return []
+        opening = target.section_index is None
+        parts = [self._space(target.scope, opening)]
+        if self._says_part(target.scope) and (self.restart or opening):
+            title = self._scope_title(target.scope)
+            parts = [*parts, *self._same_title[title]]
+            if not title:  # nothing says that the number is not one of the reference's own part (see _scoped)
+                parts.append(self._space(max(self._reader, 0), opening))
+            parts = sorted(set(parts))
+        elif self._reader < 0 and target.scope:  # nor in a title, whether the number is the document's (see _says_part)
+            parts = sorted({*parts, self._space(0, opening)})
+        pool = self._pools.get((tuple(parts), designation))
+        if pool is None:
+            pool = self._pools[tuple(parts), designation] = _Pool({}, {})
+            for part in parts:
+                for found in self.designation_slots.get((part, designation), ()):
+                    pool.alike.setdefault((found.kind, found.presence), []).append(found)
+                    pool.presences.setdefault(found.key, set()).add(found.presence)
+        own = pool.presences.get(slot.key, ())
+        clashes = []
+        for (_, presence), alike in pool.alike.items():
+            other = next((other for other in alike if other.key != slot.key
+                          and not (slot.anchor and other.anchor == slot.anchor)), None)
+            if other is not None and any(not self._exclusive(mine, presence) for mine in own):
+                clashes.append(other)
+        return clashes
 
     def _ambiguity_message(self, target_id: str, target: _Target, clashes: list[_Slot]) -> str:
         """render-ref-ambiguous, with advice for what clashes."""
@@ -1104,29 +1666,32 @@ class Resolver:
         if term is None:
             return FailureMarker(f"[UNDEFINED: {definition_id}]")
         label = directive.params.get("label")
-        if definition_id in self._terms_open:
+        definition = self._definition(definition_id)
+        key = definition.key if definition is not None else definition_id
+        if key in self._terms_open:
             # A term that refers to itself, directly or through others: the
             # reference shows its label, else the id, and goes no further.
             text = label or definition_id
-            self._seen.add(definition_id)
-            self._cut.add(definition_id)
+            self._seen.add(key)
+            self._cut.add(key)
         else:
-            self._seen.add(definition_id)
+            self._seen.add(key)
             # The term as rendered at its definition; the validator's own
             # text (an empty term reads as its id, a definition not in the
             # body) is the fallback.
-            text = label or self._term_text(definition_id)
+            text = label or self._term_text(definition_id, definition)
             if text == "":
-                text = self._plain_open(definition_id, term)
+                first = definition is None or key == definition_id
+                text = self._plain_open(key, term) if first else definition_id
             if text is None:
                 text = definition_id  # past the limits (see _while_open)
         # Settled once everything is resolved (see _settle_term_target).
-        target = DEFINITION_ANCHOR_PREFIX + definition_id
+        target = definition.anchor if definition is not None else DEFINITION_ANCHOR_PREFIX + definition_id
         return TermRef(text, target, self.style.definitions.term_style)
 
-    def _term_text(self, definition_id: str) -> str | None:
-        """The plain text of the term at the first definition of *definition_id*
-        in the body, as the reader sees it there: its Markdown, references,
+    def _term_text(self, definition_id: str, definition: _Definition | None) -> str | None:
+        """The plain text of the term at *definition*, of *definition_id*,
+        in the body or an attachment that is shown, as the reader sees it there: its Markdown, references,
         placeholders and other terms resolved exactly as at the definition
         (§7.3), not the validator's raw ``anchor.term``. Empty when the
         definition is not in the body.
@@ -1144,15 +1709,15 @@ class Resolver:
         definition id instead, and the Warning ``render-term-too-long`` says
         so, once per id. ``None`` is a term past the limits of
         :meth:`_while_open`."""
-        source = self.term_sources.get(definition_id)
-        if source is None:
+        if definition is None:
             return ""
-        stage = self._stage
+        source, stage = definition.source, self._stage
 
         def work() -> str:
             # Worked out where the term is defined, whichever reference asks
             # first, so what it reports is at the definition.
-            with self._here(self.term_lines.get(definition_id)):
+            with self._here(definition.line), \
+                    self._in(definition.scope, reader=self._reader, when=self._when | definition.presence):
                 if stage != _FINAL:
                     text = self._title_text(source.children)
                 else:
@@ -1172,7 +1737,7 @@ class Resolver:
                 return text
 
         cache = (self.term_texts_early, self.term_texts_designating, self.term_texts)[stage]
-        return self._while_open(cache, definition_id, work)
+        return self._while_open(cache, definition.key, work)
 
     def _plain_open(self, definition_id: str, term: str) -> str | None:
         """The validator's *term* text of a definition as plain text, with
@@ -1192,14 +1757,17 @@ class Resolver:
         short at that were open *before* this one (``cut``: a cycle back
         through an enclosing term). It is reused only where exactly those of
         the terms it named are open, so it reads as it would if worked out
-        afresh there. A cut at this term itself, or at one opened inside it, is
+        afresh there. A text with a reference in it is reused only in the part
+        of the document it was worked out for (``reader``), since how that is
+        written depends on it (:meth:`_scoped`); one with a name in it that several parts have is reused only
+        where the text is present under the same conditions (:meth:`_meant`). A cut at this term itself, or at one opened inside it, is
         its own business and does not count. Without a cycle every term is
         worked out once.
 
         A cycle can still ask for a great many different texts (k terms that
         each name all k have more ways round than any cache holds), so the work
         is limited. A text worked out when the cache already holds one for
-        this term (for other open terms) is a repeat, and the inline nodes
+        this term (for other open terms, or another part of the document) is a repeat, and the inline nodes
         resolved inside a repeat, nested ones included, are counted; first
         texts are free. Past :data:`_MAX_TERM_WORK` such nodes, with
         :data:`_MAX_TERM_DEPTH` terms open at once, or inside an open term (or
@@ -1213,16 +1781,21 @@ class Resolver:
         key = definition_id if key is None else key
         around = set(self._terms_open)
         for kept in cache.get(key, ()):
-            if kept.seen & around == kept.cut:
+            if kept.seen & around == kept.cut and kept.site[0] in (None, self._reader) \
+                    and kept.site[1] in (None, self._when):
+                self._depends |= _ON_PART * (kept.site[0] is not None) | _ON_PRESENCE * (kept.site[1] is not None)
                 self._seen |= kept.seen
                 self._cut |= kept.cut
                 return kept.text
         repeat = bool(cache.get(key))
-        too_nested = self._nest - self._nest_base >= _MAX_NEST and (self._terms_open or self._stage == _DESIGNATING)
-        if len(self._terms_open) >= _MAX_TERM_DEPTH or too_nested or (repeat and self._term_work >= _MAX_TERM_WORK):
+        depth = self._terms_below + len(self._terms_open)
+        too_nested = self._nest - self._nest_base >= _MAX_NEST and (depth or self._stage == _DESIGNATING)
+        if depth >= _MAX_TERM_DEPTH or too_nested or (repeat and self._term_work >= _MAX_TERM_WORK):
             # Terms that refer to each other this deeply or this often are
             # not resolved further: like a cut, the reference shows its label
             # or id, and nothing is kept.
+            if depth >= _MAX_TERM_DEPTH or too_nested:
+                self._cut_at = 0
             if self._stage == _DESIGNATING:
                 self._limit_hit()
             else:
@@ -1233,19 +1806,26 @@ class Resolver:
                 )
             return None
         self._repeating += repeat
-        outermost = not self._terms_open
+        outermost = not depth
         outer_base = self._nest_base
         if outermost:
             self._nest_base = self._nest
         self._terms_open.append(definition_id)
         outer = self._seen, self._cut
+        cut_at, self._cut_at, before = self._cut_at, _UNCUT, self._title_nodes
+        self._opened += 1
+        outer_depends, self._depends = self._depends, 0
         self._seen, self._cut = set(), set()
         try:
             text = work()
             seen, cut = frozenset(self._seen), frozenset(self._cut & around)
-            if len(cache.setdefault(key, [])) < _TERM_TEXTS_PER_TERM:
-                cache[key].append(_TermText(text, seen, cut))
+            inside = self._titles_open and self._cut_at < self._opened
+            if not (inside and self._spare(before)) and len(cache.setdefault(key, [])) < _TERM_TEXTS_PER_TERM:
+                cache[key].append(_TermText(text, seen, cut, self._site()))
         finally:
+            self._depends |= outer_depends
+            self._opened -= 1
+            self._cut_at = min(cut_at, self._cut_at)
             self._repeating -= repeat
             self._terms_open.pop()
             self._nest_base = outer_base
@@ -1358,9 +1938,9 @@ class Resolver:
         title = self.result.index.attachment_lookup.get(attachment_id)
         if title is None:
             return FailureMarker(f"[UNKNOWN ATTACHMENT: {attachment_id}]")
-        anchor = self.attachment_anchors.get(attachment_id)
-        index = next((i for i, a in enumerate(self.metadata.attachments) if a.id == attachment_id), None)
-        key = ("attachments", index, "title") if index is not None else ()
+        meant = self._meant(self.attached.get(attachment_id))
+        index = meant.index if meant is not None else None
+        anchor = self.attachment_anchors.get(index) if index is not None else None
         if anchor is not None:
             href = "#" + anchor
         else:
@@ -1370,10 +1950,15 @@ class Resolver:
             # "..") and must be relative and within the root (§2.3), or the
             # attachment's title is text. A path with the same problem as
             # written is the same finding, reported once (see _references).
-            if href and self._reference(self._attachment_label(attachment_id), href, url=True,
-                                        effect=_ATTACHMENT_EFFECT):
-                href = None
-        return Value("attach", directive.params.get("label") or self._plain_value(title, *key), href)
+            with self._in(0):  # a path of the frontmatter, wherever it is referred to
+                if href and self._reference(self._attachment_label(attachment_id), href, url=True,
+                                            effect=_ATTACHMENT_EFFECT):
+                    href = None
+        text = directive.params.get("label")
+        if not text:
+            # As the attachment's own heading reads, wherever this stands (see _resolve_attachment).
+            text = self._titled(_Title(index, self._stage)) if index is not None else title
+        return Value("attach", text, href)
 
     def _choose(self, directive: Directive, question_id: str) -> Inline:
         invalid = FailureMarker(f"[INVALID CHOICE: {question_id}]" if question_id else "[INVALID CHOICE]")
@@ -1518,24 +2103,33 @@ class Resolver:
         (§16.9)."""
         return self._here(self.key_line(*path))
 
-    def _attachments(self) -> tuple[AttachmentPart, ...]:
-        """Attachment placeholders (§13.8), in declared order. At the
-        Rendering level the files are not read, so each shows its title."""
-        parts: list[AttachmentPart] = []
-        for attachment in self.metadata.attachments:
-            if self.style.attachments.render == "omit":
+    def _attachments(self) -> list[tuple[int, AttachmentPart]]:
+        """The attachments that are shown (§13.8), each with its index, in
+        declared order: one whose file is read by its content (put in when
+        that is resolved), and any other as a placeholder that shows its title
+        and names its file, unless the style omits those. One whose file was
+        asked for and cannot be shown says so (§17.5), whatever the style."""
+        parts: list[tuple[int, AttachmentPart]] = []
+        for index, attachment in enumerate(self.metadata.attachments):
+            drawn = index in self.annexes.drawn
+            refused = self.annexes.refused.get(index)
+            if self.style.attachments.render == "omit" and not drawn and refused is None:
                 continue
             anchor = self._anchor(attachment.id)
-            self.attachment_anchors[attachment.id] = anchor
-            parts.append(AttachmentPart(
+            if anchor is None and self._part_names[index] != attachment.id and IDENTIFIER_RE.fullmatch(attachment.id):
+                anchor = self._anchor(f"ld:{self._part_names[index]}", generated=True)
+            self.attachment_anchors[index] = anchor
+            parts.append((index, AttachmentPart(
                 id=attachment.id,
                 title=plain_inlines(attachment.title or attachment.id),
                 file=fill_condition(self.labels.attachment_file or "{file}", attachment.file, key="file")
-                if attachment.file else "",
+                if attachment.file and not drawn else "",
                 anchor=anchor,
                 condition_label=self._condition(attachment.when),
-            ))
-        return tuple(parts)
+                preamble=() if refused is None else
+                (Paragraph((FailureMarker(f"[NOT PROCESSED: attachment {refused}]"),)),),
+            )))
+        return parts
 
     def _signatures(self) -> tuple[SignatureParty, ...]:
         if not (self.style.signatures.enabled and self.metadata.include_signatures):
@@ -1562,7 +2156,7 @@ class Resolver:
     def _found(self, rule: str, level: str, message: str) -> Diagnostic:
         """A diagnostic of the renderer's, at the line being resolved, in the
         document's file (§16.9)."""
-        return Diagnostic(rule=rule, level=level, message=message, line=self.line, file=self.document.filename)
+        return Diagnostic(rule=rule, level=level, message=message, **located(self.line, self.document.filename))
 
     def _warn(self, rule: str, message: str) -> None:
         """Report a Warning; the same one (rule and message) reported again is
@@ -1599,7 +2193,10 @@ class Resolver:
         an image's as it reads percent-decoded); matching the quoted form keeps
         a path that is a prefix of another ("/a" and "/ab") from being counted
         as already reported."""
-        problem = file_reference_problem(path, base=self.base, url=url)
+        base = self.base
+        if base is not None and self._directory:
+            base = f"{base}/{self._directory}" if base != "." else self._directory
+        problem = file_reference_problem(path, base=base, url=url)
         if problem is None:
             return False
         shown = path if shown is None else shown
@@ -1613,6 +2210,11 @@ class Resolver:
         if not covered_by(diagnostic, shown, self.result.diagnostics):
             record(diagnostic, self.diagnostics)
         return True
+
+    @property
+    def _directory(self) -> str:
+        """The directory of the file being resolved, from the document's: what its paths are relative to (§2.3)."""
+        return self.scopes[self._scope].directory if self._scope else ""
 
     def _attachment_label(self, attachment_id: str) -> str:
         return f"Attachment '{printable(attachment_id)}' file path"
@@ -1709,6 +2311,15 @@ class _Counter:
         return self.count, None
 
 
+class _Pool(NamedTuple):
+    """The numbered units that read alike in some parts of the document (:meth:`Resolver._clashes`)."""
+
+    #: By kind and presence.
+    alike: dict[tuple[str, Presence], list[_Slot]]
+    #: When each unit, or an alternative of it, appears, by :attr:`_Slot.key`.
+    presences: dict[tuple[object, object], set[Presence]]
+
+
 class _Slot(NamedTuple):
     """Where a numbered unit's designation comes from, for render-ref-ambiguous."""
 
@@ -1793,11 +2404,13 @@ def resolve_tree(
     style: Style,
     formatter: Formatter,
     base: str | None = None,
+    annexes: Annexes | None = None,
 ) -> tuple[RenderTree, list[Diagnostic]]:
     """The resolved tree, and the diagnostics only rendering can produce.
     *base* is the document's directory relative to the document root (§2.3),
-    or None when no root is configured."""
-    resolver = Resolver(tree, document, result, style, formatter, base)
+    or None when no root is configured; *annexes* are the attachments whose files
+    were read."""
+    resolver = Resolver(tree, document, result, style, formatter, base, annexes)
     resolved = resolver.run()
     return resolved, resolver.diagnostics
 
