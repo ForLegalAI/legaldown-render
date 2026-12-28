@@ -526,8 +526,9 @@ def _build(data: Mapping, source: str, trusted: bool = True) -> Style:
     problems: list[str] = []
     style = _convert(data, Style, "", problems, trusted=trusted)
     problems.extend(_template_problems(style, trusted))
-    items = qualified_items(style.enumeration)
-    if items and style.paragraphs.numbered and section_qualified(style.paragraphs.format):
+    # (Without enumeration the formats of its levels are not used: numbering.formats_of.)
+    enumerates = style.enumeration.enabled or style.enumeration.ordered == "enumerate"
+    if enumerates and qualified_items(style.enumeration) and style.paragraphs.numbered and section_qualified(style.paragraphs.format):
         problems.append("paragraphs.format: paragraphs and the list items of enumeration.levels[0] must not both be "
                         "numbered with the section's number, {section} (§13.2): their numbers would be the same")
     problems.extend(_element_problems(style, problems))

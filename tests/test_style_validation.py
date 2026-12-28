@@ -522,3 +522,12 @@ def test_nul_and_a_lone_surrogate_are_refused_in_raw_css_too() -> None:
         with pytest.raises(StyleError, match="html.extra_css"):
             load_style("default", overrides={"html.extra_css": f"a {{ color: red }}{char}"})
     assert load_style("default", overrides={"html.extra_css": "a {\n\tcolor: red\n}"})  # other whitespace is CSS
+
+
+def test_numbers_from_the_section_for_paragraphs_where_lists_are_not_enumerated() -> None:
+    """The formats of ``enumeration.levels`` are not used then, so no number is there twice."""
+    qualified = {"paragraphs.format": {"counter": "decimal", "label": "{section}.{n}", "ref": ".{n}"}}
+    load_style("continental", overrides={**qualified, "enumeration.enabled": False})
+    for enumeration in ({}, {"enumeration.enabled": False, "enumeration.ordered": "enumerate"}):
+        with pytest.raises(StyleError, match="must not both be"):
+            load_style("continental", overrides={**qualified, **enumeration})

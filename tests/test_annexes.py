@@ -819,3 +819,12 @@ def test_the_examples_of_the_specification_with_their_annexes(style: str) -> Non
         assert_resolved(result.tree)
         drawn += sum(bool(a.preamble or a.sections) for a in result.tree.attachments)
     assert drawn >= 3
+
+
+def test_a_file_that_is_attached_and_included_leaves_the_numbers_of_the_body() -> None:
+    """The validator's index holds its sections among the body's."""
+    source = ("---\ntitle: T\nattachments:\n  - id: x\n    title: X\n    file: x.lgd\n---\n\n# One\n\n{{include: x.lgd}}\n\n"
+              "# Two {#two}\n\n{{ref: two}} {{ref: three}} {{ref: s}} {{attach: x}}\n\n# Three {#three}\n\na\n")
+    result = render(source, format="text", resolve={"x.lgd": "## S {#s}\n\na\n\n## S5 {#s5}\n\nb\n"}.get)
+    assert [(s.label, s.identifier) for s in result.tree.sections] == [("1.", "one"), ("2.", "two"), ("3.", "three")]
+    assert "2 3 [NOT PROCESSED: ref s] X" in result.output

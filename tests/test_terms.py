@@ -209,3 +209,19 @@ def test_a_normal_nested_term_is_unaffected() -> None:
             'See {{term: affiliate}}.\n')
     assert "See Affiliate of the Company." in text(body)
     assert _warnings(body) == []
+
+
+@pytest.mark.parametrize("file", ["original.lgd", "/abs/original.lgd", "[a]"])
+def test_a_term_that_an_unread_amended_document_may_define(file: str) -> None:
+    """§7.5, §17.2: not an Error, and a label does not take the marker's place."""
+    result = render(f"---\ntitle: T\namends:\n  title: O\n  file: {file}\n---\n\n# A\n\n{{{{term: b, label=B}}}}\n", format="text")
+    assert "[NOT PROCESSED: term b]" in result.output
+    rules = [d.rule for d in result.diagnostics]
+    assert "content-not-rendered" in rules and "term-undefined" not in rules
+
+
+def test_a_term_of_an_amended_document_that_cannot_be_looked_up() -> None:
+    for file in ("", "  file: original.pdf\n"):
+        result = render(f"---\ntitle: T\namends:\n  title: O\n{file}---\n\n# A\n\n{{{{term: b, label=B}}}} {{{{term: b}}}}\n",
+                        format="text")
+        assert "B [UNDEFINED: b]" in result.output

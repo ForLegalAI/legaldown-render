@@ -67,7 +67,7 @@ from legaldown.grammar import (
 from legaldown.syntax import Directive, iter_directives
 
 from ..annexes import Annexes
-from ..build import MAX_NESTING, build_annex, plain_inlines
+from ..build import MAX_NESTING, body_sections, build_annex, plain_inlines
 from ..diagnostics import KeyLines, covered_by, located, record
 from ..errors import DocumentError
 from ..style import Style, effective_labels
@@ -399,8 +399,7 @@ class Resolver:
 
     def _parts(self) -> list[_Scope]:
         """The body, then each attachment whose content is shown, in declared order."""
-        numbers = tuple(section.number for section in self.result.index.sections)
-        parts = [_Scope(self.tree.preamble, self.tree.sections, numbers[:len(self.tree.sections)])]
+        parts = [_Scope(self.tree.preamble, self.tree.sections, tuple(s.number for s in body_sections(self.result)))]
         drawn = dict(self.annexes.drawn)
         unread = dict(self.annexes.unread)
         attachments = self.metadata.attachments
@@ -1034,12 +1033,15 @@ class Resolver:
         """The marker of a ``{{ref:}}`` or ``{{term:}}``, *name*, to an identifier that is not found (§13.5, §17.2): that
         of *rule*, the validator's Error, or where a file that is not read may declare it, that of content that is not
         rendered."""
-        reported = identifier in self._reported(rule)
-        if is_identifier(identifier) and self.incomplete and not reported and identifier not in self.attached:
+        if not is_identifier(identifier) or identifier in self._reported(rule):
+            return _marker(marker, identifier)
+        # An attachment's identifier is never what a reference may name (§5.6). A term the validator neither finds nor
+        # reports is one an unread file may declare, also an earlier document of an amendment (§7.5).
+        if name == "term" or (self.incomplete and identifier not in self.attached):
             self._not_rendered(f"'{{{{{name}: {identifier}}}}}' is not resolved: a file that is not read may declare "
                                f"'{identifier}'")
             return FailureMarker(f"[NOT PROCESSED: {name} {identifier}]")
-        if is_identifier(identifier) and not reported and identifier not in self.attached:
+        if identifier not in self.attached:
             # The validator finds it where nothing has an anchor in the output.
             record(self._found(rule, "error", f"'{identifier}' names nothing that is rendered"), self.diagnostics)
         return _marker(marker, identifier)
@@ -1204,7 +1206,7 @@ class Resolver:
             return _marker("UNKNOWN PARTY", party_id)
         path = next((("parties", at, "legal_name") for at, party in enumerate(self.metadata.parties)
                      if party.id == party_id), ())
-        return Value("party", directive.params.get("label") or self._plain_value(name, *path))
+        return Value("party", directive.params.get("label") or self._plain_value(name if name.strip() else party_id, *path))
 
     def _placeholder(self, directive: Directive, placeholder_id: str) -> Inline:
         invalid = _marker("INVALID PLACEHOLDER", placeholder_id)
@@ -1357,7 +1359,7 @@ class Resolver:
     def _party_name(self, index: int, party: Party) -> tuple[Inline, ...]:
         """The name a party is shown by (§3.4): its legal name, or without one, which is an Error, its id."""
         with self._at_key("parties", index, "legal_name"):
-            return self._frontmatter(party.legal_name or party.id)
+            return self._frontmatter(party.legal_name if party.legal_name.strip() else party.id)
 
     def _representative(self, party: tuple[Any, ...], index: int,
                         representative: Representative) -> tuple[tuple[Inline, ...], tuple[Inline, ...]]:

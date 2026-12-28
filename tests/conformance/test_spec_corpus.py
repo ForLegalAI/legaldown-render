@@ -87,6 +87,9 @@ def test_invalid_fixtures_render_their_markers(rule: str) -> None:
         cases = [case for case in cases if case.stem in ("basic", "refused-character")]
     for case in cases:
         output = render(case.read_text(encoding="utf-8"), format="text").output
+        if (rule, case.stem) == ("term-undefined", "amendment"):
+            assert "[NOT PROCESSED: term " in output  # the amended agreement is not read, and may define it (§17.2)
+            continue
         assert re.search(re.escape(MARKERS[rule]) + r"(: |\])", output), f"{case.name} does not render {MARKERS[rule]!r}"
 
 

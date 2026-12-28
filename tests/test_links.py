@@ -300,3 +300,26 @@ def test_a_reference_link_stays_text_and_its_definition_is_an_error() -> None:
 def test_text_that_only_looks_like_a_definition_is_text() -> None:
     assert "[Note]: see the annex" in text("# A\n\n[Note]: see the annex\n")
     assert "[Note]: TBC" in text("# A\n\n\\[Note]: TBC\n")
+
+
+@pytest.mark.parametrize(("source", "shown"), [
+    ("[x](<https://e.com/<b>q>)", "[x](<https://e.com/<b>q>)"),
+    ("![y](<a<b>.png>)", "![y](<a<b>.png>)"),
+    ("[x](<https://e.com/<!-- c -->q>)", "[x](<https://e.com/q>)"),
+    ("[x](https://e.com 'a <b t=\"'\"> c')", "[x](https://e.com 'a <b t=\"'\"> c')"),
+])
+def test_an_address_that_raw_html_breaks_is_no_link(source: str, shown: str) -> None:
+    """In CommonMark a ``<`` ends an address in angle brackets: what follows ``]`` is text, and no token of the
+    builder's own gets into an address (every render is the same)."""
+    document = f"---\ntitle: T\n---\n\n# A\n\n{source}\n"
+    result = render(document, format="text")
+    assert result.output.endswith(shown + "\n")
+    assert not [d for d in result.diagnostics if d.rule == "path-not-relative"]
+    page = render(document, format="html").output
+    assert page == render(document, format="html").output
+    assert "<a " not in page and "<img" not in page and "%EE%80%80" not in page
+
+
+def test_raw_html_in_the_text_of_a_link_and_brackets_around_it() -> None:
+    page = render("---\ntitle: T\n---\n\n# A\n\n[a <b>](https://e.com/<i>) and `[c](d)` and [d] (e)\n", format="html").output
+    assert '<a href="https://e.com/%3Ci%3E">a &lt;b&gt;</a>' in page and "<code>[c](d)</code>" in page and "[d] (e)" in page

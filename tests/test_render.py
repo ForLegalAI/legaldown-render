@@ -1177,3 +1177,11 @@ def test_a_dropped_comment_leaves_one_space_and_a_tag_is_text() -> None:
 def test_table_rows_are_as_wide_as_the_header() -> None:
     output = text("# A\n\n| a | b |\n|---|---|\n| 1 | 2 | 3 |\n| x |\n")
     assert "| 1 | 2 |\n| x |  |" in output
+
+
+@pytest.mark.parametrize("name", ["''", "'  '"])
+def test_a_party_without_a_name_is_shown_by_its_id_everywhere(name: str) -> None:
+    source = f"---\ntitle: T\nparties:\n  - id: buyer\n    legal_name: {name}\n---\n\n# A\n\nx {{{{party: buyer}}}} y\n"
+    result = render(source, format="text")
+    assert "x buyer y" in result.output and not result.ok
+    assert result.output.count("buyer") == 3  # the parties block, the text, and the signature block

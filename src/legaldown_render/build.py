@@ -37,14 +37,14 @@ from __future__ import annotations
 
 import re
 import secrets
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import count
 from typing import Any
 
 from legaldown import Block as ModelBlock
-from legaldown import Document, PlacedMarker, ValidationResult
+from legaldown import Document, PlacedMarker, SectionIndexEntry, ValidationResult
 from legaldown.syntax import (
     Directive,
     SourceFile,
@@ -247,6 +247,7 @@ class _Builder:
                 pieces.append((start, end, (_DROPPED,)))
             elif kind == "html":  # printed exactly as written (§8.7)
                 pieces.append((start, end, _lines(body[start:end], SoftBreak())))
+        pieces += _no_links(body, found)
         if heading:
             pieces += [(d.start, d.end, (FailureMarker(f"[INVALID DIRECTIVE: {d.name}]"),)) for d in found.directives]
             return self._replaced(body, 0, len(body), sorted(pieces, key=_start))
@@ -288,7 +289,7 @@ class _Builder:
 
     def _restore(self, text: str) -> str:
         """*text* with sentinels turned back into their source text, for
-        places Markdown shows literally: code, URLs, alt text."""
+        places Markdown shows literally, such as code."""
         return self.sentinel_re.sub(lambda match: self.protected[int(match.group(1))].source, text)
 
     # -- inlines --------------------------------------------------------------
@@ -328,10 +329,10 @@ class _Builder:
             case "code_inline":
                 return [Code(self._restore(node.content))]
             case "link":
-                href = self._restore(str(node.attrs.get("href", "")))
+                href = str(node.attrs.get("href", ""))
                 return [Link(href, self._inline_children(node), self._title(node))]
             case "image":
-                src = self._restore(str(node.attrs.get("src", "")))
+                src = str(node.attrs.get("src", ""))
                 return [Image(src, self._inline_children(node), self._title(node))]
             case _:
                 return [Text(self._restore(node.content))] if node.content else []
@@ -569,6 +570,20 @@ def _start(piece: _Piece) -> int:
     return piece[0]
 
 
+def _no_links(body: str, found: ScannedText) -> Iterator[_Piece]:
+    """The ``(`` of each ``](`` in *body* that makes no link or image, as text. Whether one does is read before anything is
+    replaced by a sentinel (§11.4), which may hide what keeps it from being one: ``[a](<b <i> c>)`` is text."""
+    links = {link.text[1] for link in found.links}
+    covered = sorted([(start, end) for _, start, end in found.literals] + [(d.start, d.end) for d in found.directives])
+    starts = [start for start, _ in covered]
+    at = body.find("](")
+    while at >= 0:
+        before = bisect_right(starts, at + 1) - 1
+        if at not in links and (before < 0 or covered[before][1] <= at + 1):
+            yield at + 1, at + 2, (Text("("),)
+        at = body.find("](", at + 2)
+
+
 def _lines(text: str, line_break: Inline) -> tuple[Inline, ...]:
     """*text* as it is written, with *line_break* between its lines."""
     out: list[Inline] = []
@@ -675,12 +690,18 @@ def _merge_text(inlines: list[Inline]) -> tuple[Inline, ...]:
     return tuple(merged)
 
 
+def body_sections(result: ValidationResult) -> list[SectionIndexEntry]:
+    """The document's own sections in *result*, whose index holds those of the files it read too: of an attachment after
+    them, and of one that is included as well among them."""
+    return [section for section in result.index.sections if not section.file]
+
+
 def build_tree(document: Document, result: ValidationResult, identifiers: Sequence[str] | None = None) -> RenderTree:
     """The render tree for *document*, its sections with *identifiers* where they are not those of *result* (an
     annex may change them, §5.5)."""
     metadata = document.metadata
     if identifiers is None:
-        identifiers = [section.identifier for section in result.index.sections]
+        identifiers = [section.identifier for section in body_sections(result)]
     builder = _Builder(document, result.index.placed_markers, identifiers, metadata.language)
     sections = builder.sections()
     return RenderTree(
