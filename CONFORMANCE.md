@@ -20,7 +20,7 @@ It is checked against the specification's own examples and fixtures corpus (`tes
 | Section numbering generated at render time, configurable per job (§13.1) | ✅ `decimal`, `legal-outline`, `mixed`, `none`, and custom level formats; per job with `--set numbering.scheme=…` |
 | Every directive, with every failure marker (§11, §13.4, §13.5) | ✅ |
 | References (§13.3) | ✅ The designation of a section, an item, or a paragraph; one into another file names it: "2 (Schedule A: Fees)". A paragraph the style does not number has no designation: `[BROKEN REF: id]` and the Error `ref-not-enumerated`. Two targets that read alike are the Warning `ref-ambiguous` |
-| Files that are not read, and other content that is not processed (§17.2) | ✅ A marker in its place and the Warning `content-not-rendered`: `[NOT PROCESSED: include path]`, and an attachment's title with `[NOT PROCESSED: attachment path]` below it. A reference or term that such a file may declare is `[NOT PROCESSED: ref id]` or `[NOT PROCESSED: term id]` |
+| Files that are not read, and other content that is not processed (§17.2) | ✅ A marker in its place and the Warning `content-not-rendered`: `[NOT PROCESSED: include path]`, and an attachment's title with `[NOT PROCESSED: attachment path]` below it. A reference or term that such a file may declare is `[NOT PROCESSED: ref id]` or `[NOT PROCESSED: term id]`. So is a term that a LegalDown document in `amends.file`, which is never read, may declare (§7.5); its `label` does not replace the marker |
 | Parties (§3.6, §7.3) | ✅ The title block lists them by side with their details; `{{party:}}` prints the legal name or its `label`. A style that leaves the parties or the signature blocks out is told so (`render-parties-omitted`, `render-signatures-omitted`) |
 | Values in the document's language (§10) | ✅ Never converted or rounded. A configured locale chooses a format within the language; one of another language is not used (`render-locale-fallback`) |
 | At least one output format (§13.6) | ✅ HTML (recommended) and plain text (optional) |
@@ -210,5 +210,8 @@ With a reader ([ADR 0009](docs/decisions/0009-attachments-through-a-reader.md)),
 - Identifiers, terms and references are one set over all the files. A finding in an attachment names that file, by its
   path from the document, and its line there. The paths of its images are relative to it (§2.3) and are written in the
   output relative to the document.
+- A reference between the main body and an attachment shows the title of the part it leads into (§13.3), or the `id` of an
+  attachment without a title. In a document without a `title`, which is the Error `title-missing`, one into the main body
+  shows the number alone, and `ref-ambiguous` then compares only places in the same part, as §13.3 says.
 - In Word, the headings are paragraphs of the styles `Attachment Heading 1` to `Attachment Heading 5`.
 - In HTML they start at `<h4>`, under the title's `<h3>`; the fourth level and those below it are all `<h6>`.
