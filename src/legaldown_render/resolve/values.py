@@ -1,4 +1,4 @@
-"""Locale formatting of field specs (§10, §13.5) with Babel's CLDR data
+"""Locale formatting of the values of §10 with Babel's CLDR data
 (docs/decisions/0005).
 
 Values are stored canonically in the source — ISO dates, decimal amounts with
@@ -7,6 +7,10 @@ a period — and only their display varies by locale. Amounts are handled as
 money is padded to its currency's minor units, and every digit written in
 the source is kept (the fraction shows the larger of the two). A duration keeps every digit it is written with too,
 and its plural follows the digits it displays (§10.5).
+
+Where Babel does not know the document's language, a value is written as its
+source has it, "2026-06-01", "10000 EUR", "30 days", and never in the format of
+another language (§10.1).
 """
 from __future__ import annotations
 
@@ -15,7 +19,6 @@ import decimal
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from decimal import Decimal
 
 from babel import Locale, UnknownLocaleError
@@ -28,20 +31,12 @@ from babel.numbers import (
     get_currency_unit_pattern,
     parse_pattern,
 )
+from legaldown.grammar import KNOWN_CURRENCIES
 
-from ..errors import InternalError
 from ..style.model import Values
 
-#: §10.5 duration units → CLDR unit ids.
-DURATION_UNITS: dict[str, str] = {
-    "S": "duration-second",
-    "MIN": "duration-minute",
-    "H": "duration-hour",
-    "D": "duration-day",
-    "W": "duration-week",
-    "MO": "duration-month",
-    "Y": "duration-year",
-}
+#: The recognized currencies without a minor unit on the ISO 4217 list, to which no decimals are added (§10.3).
+_NO_MINOR_UNIT = frozenset({"XAD", "XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XDR", "XPD", "XPT", "XSU", "XUA"})
 
 #: CLDR unit-pattern lengths, in the order a missing length is replaced.
 _LENGTHS = ("long", "short", "narrow")
@@ -54,22 +49,22 @@ _LENGTHS = ("long", "short", "narrow")
 _LETTER_DIGIT = re.compile(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])")
 
 
+def same_language(locale: Locale, language: str) -> bool:
+    """Whether *locale* is one of the document's *language* (§10.1), both as Babel reads them: ``no`` is Norwegian
+    in either of its written forms."""
+    known = parse_locale(language)
+    if known is None:
+        return locale.language == re.split(r"[-_]", language)[0].lower()
+    norwegian = ("no", "nb", "nn")
+    return locale.language == known.language or (language.lower() == "no" and locale.language in norwegian)
+
+
 def parse_locale(tag: str) -> Locale | None:
     """The Babel locale for a BCP 47 *tag* (``cs-CZ``, ``en``), or None."""
     try:
         return Locale.parse(tag.replace("-", "_"))
     except (UnknownLocaleError, ValueError, TypeError):
         return None
-
-
-@dataclass(frozen=True)
-class DurationText:
-    """A formatted duration, and whether the locale had no duration pattern
-    for its unit at all, so that English is shown. The formatter stays free
-    of diagnostics: the resolver reports the fallback (``render-locale-fallback``)."""
-
-    text: str
-    english_fallback: bool
 
 
 @contextmanager
@@ -147,13 +142,12 @@ def _plural_category(locale: Locale, value: Decimal) -> str:
     return "other"
 
 
-def _duration_pattern(locale: Locale, unit_id: str, length: str, value: Decimal) -> tuple[str, bool]:
-    """The CLDR pattern for a duration of *value*, and whether it is English
-    for a locale that is not.
+def _duration_pattern(locale: Locale, unit_id: str, length: str, value: Decimal) -> str | None:
+    """The CLDR pattern for a duration of *value*, or None when the language has none.
 
     A raw unit id (``duration-day``) is never the answer. The lookup goes:
-    the requested length, then the other lengths (long, short, narrow); the
-    same for the locale's language alone; then English. In each set of
+    the requested length, then the other lengths (long, short, narrow); then the
+    same for the locale's language alone. In each set of
     patterns the plural category of *value* is used, or ``other`` when the set
     has no pattern for that category. The category comes from the locale
     whose pattern is used, because it is that locale's grammar.
@@ -169,58 +163,52 @@ def _duration_pattern(locale: Locale, unit_id: str, length: str, value: Decimal)
             patterns = _unit_patterns(candidate, unit_id, each)
             pattern = patterns.get(category) or patterns.get("other")
             if pattern:
-                return pattern, False
-    english = Locale("en")
-    category = _plural_category(english, value)
-    for each in lengths:
-        patterns = _unit_patterns(english, unit_id, each)
-        pattern = patterns.get(category) or patterns.get("other")
-        if pattern:
-            return pattern, locale.language != "en"
-    raise InternalError(f"Babel has no English pattern for the unit '{unit_id}'. This is a bug.")
+                return pattern
+    return None
 
 
 class Formatter:
-    """Formats values for one locale and one style's ``values`` settings."""
+    """Formats values for one locale and one style's ``values`` settings; without a *locale*, as their source writes
+    them (§10.1)."""
 
-    def __init__(self, locale: Locale, values: Values) -> None:
+    def __init__(self, locale: Locale | None, values: Values) -> None:
         self.locale = locale
         self.values = values
 
     @property
     def tag(self) -> str:
-        return str(self.locale).replace("_", "-")
+        return str(self.locale).replace("_", "-") if self.locale is not None else ""
 
     def date(self, value: str) -> str:
         """An ISO 8601 date (already validated) for display."""
+        if self.locale is None:
+            return value
         return format_date(datetime.date.fromisoformat(value), format=self.values.date, locale=self.locale)
 
-    def number(self, value: str) -> str:
-        """A decimal amount with the locale's separators, keeping every
-        digit written after the decimal point."""
-        with _exact(value):
-            return self._number(value)
-
-    def _number(self, value: str) -> str:
+    def _number(self, value: str, locale: Locale) -> str:
+        """A number with the separators of *locale*, keeping every digit written after the decimal point."""
         decimals = len(value.partition(".")[2])
-        pattern = parse_pattern(self.locale.decimal_formats[None].pattern)
+        pattern = parse_pattern(locale.decimal_formats[None].pattern)
         pattern.frac_prec = (decimals, decimals)
-        return pattern.apply(Decimal(value), self.locale, decimal_quantization=False)
+        return pattern.apply(Decimal(value), locale, decimal_quantization=False)
 
-    def money(self, amount: str, currency: str | None) -> str:
-        """A money amount (already validated), with its currency when given."""
-        if not currency:
-            return self.number(amount)
+    def money(self, amount: str, currency: str) -> str:
+        """A money amount (already validated) with its currency. A code that is not a recognized one stands after the
+        amount as it is written, and no decimals are added (§10.3)."""
+        if self.locale is None:
+            return f"{amount} {currency}"
         with _exact(amount):
-            return self._money(amount, currency)
+            if currency not in KNOWN_CURRENCIES:
+                return f"{self._number(amount, self.locale)}\u00a0{currency}"
+            return self._money(amount, currency, self.locale)
 
-    def _money(self, amount: str, currency: str) -> str:
+    def _money(self, amount: str, currency: str, locale: Locale) -> str:
         value = Decimal(amount)
         mode = self.values.money
         if mode == "name":
-            source = self.locale.decimal_formats[None].pattern
+            source = locale.decimal_formats[None].pattern
         else:
-            source = self.locale.currency_formats["standard"].pattern
+            source = locale.currency_formats["standard"].pattern
             if mode == "code" and "¤¤" not in source:
                 source = source.replace("¤", "¤¤")
         # Fraction digits shown: the currency's minor units, or every digit
@@ -228,17 +216,18 @@ class Formatter:
         # drop a trailing zero beyond the minor units ("1.500" EUR), so the
         # digit count is fixed in the pattern, and currency_digits is off.
         pattern = parse_pattern(source)
-        digits = max(get_currency_precision(currency), len(amount.partition(".")[2]))
+        minor = 0 if currency in _NO_MINOR_UNIT else get_currency_precision(currency)
+        digits = max(minor, len(amount.partition(".")[2]))
         pattern.frac_prec = (digits, digits)
         if mode == "name":
-            return self._money_name(value, currency, pattern)
-        text = format_currency(value, currency, format=pattern, locale=self.locale, currency_digits=False,
+            return self._money_name(value, currency, pattern, locale)
+        text = format_currency(value, currency, format=pattern, locale=locale, currency_digits=False,
                                format_type="standard", decimal_quantization=False)
         # CLDR spaces an alphabetic symbol or code from the digits, on
         # whichever side it stands ("USD 10,000.00", "10 000,00 CZK").
         return _LETTER_DIGIT.sub("\u00a0", text)
 
-    def _money_name(self, value: Decimal, currency: str, pattern: NumberPattern) -> str:
+    def _money_name(self, value: Decimal, currency: str, pattern: NumberPattern, locale: Locale) -> str:
         """*value* with the currency's name ("1,234.50 euros"), through Babel
         unless the plural category of *value* cannot be computed from its own
         digits (see :func:`_plural_category`): Babel's own lookup of the unit
@@ -247,29 +236,30 @@ class Formatter:
         category of the value with its fraction shortened (``other`` when even
         that fails)."""
         try:
-            self.locale.plural_form(value)
+            locale.plural_form(value)
         except ValueError:
-            number = pattern.apply(value, self.locale, currency=currency, currency_digits=False,
+            number = pattern.apply(value, locale, currency=currency, currency_digits=False,
                                    decimal_quantization=False)
             shortened = _truncated_fraction(value)
             try:
-                unit_pattern = get_currency_unit_pattern(currency, count=shortened, locale=self.locale)
+                unit_pattern = get_currency_unit_pattern(currency, count=shortened, locale=locale)
             except ValueError:
-                unit_pattern = get_currency_unit_pattern(currency, locale=self.locale)
-            return unit_pattern.format(number, get_currency_name(currency, count=shortened, locale=self.locale))
-        return format_currency(value, currency, format=pattern, locale=self.locale, currency_digits=False,
+                unit_pattern = get_currency_unit_pattern(currency, locale=locale)
+            return unit_pattern.format(number, get_currency_name(currency, count=shortened, locale=locale))
+        return format_currency(value, currency, format=pattern, locale=locale, currency_digits=False,
                                format_type="name", decimal_quantization=False)
 
-    def duration(self, value: str, unit: str) -> str:
-        """A duration (already validated) such as "12 months" or "12 měsíců"."""
-        return self.format_duration(value, unit).text
-
-    def format_duration(self, value: str, unit: str) -> DurationText:
-        """A duration with every digit as written ("0.0001 days"), its plural
-        chosen from those digits as CLDR defines it ("1.0 days" in English,
-        "2,5 roku" in Czech), and whether English had to stand in for a
-        locale without a pattern (see :func:`_duration_pattern`)."""
+    def duration(self, value: str, unit: str) -> str | None:
+        """A duration (already validated) of a *unit* in the singular, "month", with every digit as written ("0.0001
+        days"), its plural chosen from those digits as CLDR defines it ("1.0 days" in English, "2,5 roku" in Czech). None
+        when the language has no pattern for the unit: :meth:`written_duration` stands in."""
+        if self.locale is None:
+            return self.written_duration(value, unit)
         with _exact(value):
-            pattern, english = _duration_pattern(
-                self.locale, DURATION_UNITS[unit], self.values.duration, Decimal(value))
-            return DurationText(pattern.replace("{0}", self._number(value)), english)
+            pattern = _duration_pattern(self.locale, f"duration-{unit}", self.values.duration, Decimal(value))
+            return None if pattern is None else pattern.replace("{0}", self._number(value, self.locale))
+
+    @staticmethod
+    def written_duration(value: str, unit: str) -> str:
+        """A duration as its source writes it, the unit in the singular for exactly ``1`` (§10.1)."""
+        return f"{value} {unit}" if value == "1" else f"{value} {unit}s"

@@ -1,5 +1,5 @@
 """File references (§2.3): every path a document uses to name another file (an
-``{{include:}}``, ``attachments[].file``, ``amends.file``, ``supersedes.file``, a
+``{{include:}}``, ``attachments[].file``, ``amends.file``, a
 ``translations`` value, an image) must be relative (``path-not-relative``) and,
 when a document root is configured, stay within it (``path-outside-root``); the
 checks are lexical; what the renderer does with a path that fails; the options
@@ -54,16 +54,17 @@ RULES = (NOT_RELATIVE, OUTSIDE)
     ("ht\ttps://x", None, False, "not-relative"),
     (" /etc/passwd", None, False, "not-relative"),
     ("a/b:c", None, False, None),
-    # A backslash is read as a separator.
-    ("a\\b", ".", False, None),
-    ("..\\x", ".", False, "outside-root"),
-    ("..\\x", "sub", False, None),
-    ("a\\..\\..\\x", ".", False, "outside-root"),
+    # A backslash separates folders on one operating system only.
+    ("a\\b", ".", False, "not-relative"),
+    ("a\\b", None, False, "not-relative"),
+    ("..\\x", ".", False, "not-relative"),
+    ("a/..\\x", "sub", False, "not-relative"),
     # Encoding: decoded for a URL, as written for a path.
     ("%2e%2e/x", ".", False, None),
     ("%2e%2e/x", ".", True, "outside-root"),
     ("..%2fx", ".", True, "outside-root"),
-    ("..%5cx", ".", True, "outside-root"),
+    ("..%5cx", ".", True, "not-relative"),
+    ("..%5cx", ".", False, None),
     ("%2fetc", None, True, "not-relative"),
     ("%2fetc", None, False, None),
     ("%2e%2e/x", "sub", True, None),
@@ -108,7 +109,7 @@ def _kind_source(kind: str, path: str) -> tuple[str, str]:
     line the finding is expected at."""
     quoted = json.dumps(path)
     if kind == "include":
-        return _frontmatter("").replace("Body.", f"Before {{{{include: {path}}}}} after."), "Before"
+        return _frontmatter("").replace("Body.", f"{{{{include: {path}}}}}"), "{{include"
     if kind == "image":
         # Markdown reads two backslashes as one.
         return _frontmatter("").replace("Body.", f"Before ![the logo](<{path.replace(chr(92), chr(92) * 2)}>) after."), "Before"
@@ -116,14 +117,12 @@ def _kind_source(kind: str, path: str) -> tuple[str, str]:
         return _frontmatter(f"attachments:\n  - id: annex\n    title: Annex\n    file: {quoted}\n"), "    file:"
     if kind == "amends":
         return _frontmatter(f"amends:\n  title: Original\n  file: {quoted}\n"), "  file:"
-    if kind == "supersedes":
-        return _frontmatter(f"supersedes:\n  title: Old\n  file: {quoted}\n"), "  file:"
     if kind == "translation":
         return _frontmatter(f"translations:\n  cs: {quoted}\n"), "  cs:"
     raise AssertionError(kind)
 
 
-KINDS = ["include", "image", "attachment", "amends", "supersedes", "translation"]
+KINDS = ["include", "image", "attachment", "amends", "translation"]
 #: The kinds whose path is read as a URL.
 URL_KINDS = {"image"}
 
@@ -168,10 +167,9 @@ COMMON = [
     ("C:/x/a.lgd", NOT_RELATIVE, NOT_RELATIVE, NOT_RELATIVE),
     ("\\\\host\\share\\a.lgd", NOT_RELATIVE, NOT_RELATIVE, NOT_RELATIVE),
     ("\\a.lgd", NOT_RELATIVE, NOT_RELATIVE, NOT_RELATIVE),
-    # A backslash is a separator.
-    ("a\\b.lgd", None, None, None),
-    ("..\\a.lgd", None, OUTSIDE, None),
-    ("..\\..\\a.lgd", None, OUTSIDE, OUTSIDE),
+    # A backslash separates folders on one operating system only.
+    ("a\\b.lgd", NOT_RELATIVE, NOT_RELATIVE, NOT_RELATIVE),
+    ("..\\a.lgd", NOT_RELATIVE, NOT_RELATIVE, NOT_RELATIVE),
 ]
 
 
@@ -193,7 +191,7 @@ def test_encoded_traversal_is_read_as_a_url_only_where_it_is_one(kind: str, tmp_
     assert reported(kind, path, tmp_path, "") == expected
     assert reported(kind, path, tmp_path, None) == []
     # Encoded separators too.
-    encoded = "..%2f..%5ca.lgd"
+    encoded = "..%2f..%2fa.lgd"
     assert reported(kind, encoded, tmp_path, "") == ([(OUTSIDE, expected_line(kind, encoded))]
                                                     if kind in URL_KINDS else [])
 
@@ -246,37 +244,39 @@ def test_an_include_marker_stays_visible_and_the_path_is_reported(tmp_path: Path
     for fmt in ("html", "text"):
         result = render(source, format=fmt, document_root=tmp_path)
         assert "[NOT PROCESSED: include ../../outside/part.lgd]" in result.output
-        assert {d.rule for d in result.diagnostics} >= {"render-not-processed", OUTSIDE}
+        assert {d.rule for d in result.diagnostics} >= {"content-not-rendered", OUTSIDE}
 
 
-def test_attachments_keep_their_path_as_text_and_never_link_to_a_bad_one(tmp_path: Path) -> None:
-    front = ("attachments:\n  - id: annex\n    title: Annex A\n    file: ../../secret/annex.lgd\n"
-             "  - id: fine\n    title: Annex B\n    file: annex/b.lgd\n")
+def test_an_attachment_is_never_linked_to_its_file(tmp_path: Path) -> None:
+    front = ("attachments:\n  - id: annex\n    title: Annex A\n    file: ../../secret/annex.pdf\n"
+             "  - id: fine\n    title: Annex B\n    file: annex/b.pdf\n")
     source = _frontmatter(front).replace("Body.", "See {{attach: annex}} and {{attach: fine}}.")
-    for mode, overrides in (("placeholder", {}), ("omit", {"attachments.render": "omit"})):
+    for overrides in ({}, {"attachments.render": "omit"}):
         result = render(source, document_root=tmp_path, overrides=overrides)
-        assert (OUTSIDE, line_of(source, "    file: ../../")) in findings(result), mode
-        assert 'href="../../secret' not in result.output
+        assert (OUTSIDE, line_of(source, "    file: ../../")) in findings(result), overrides
+        assert "secret" not in result.output  # the slip sheet shows the name of the file alone
         assert "See Annex A and" in render(source, document_root=tmp_path, overrides=overrides, format="text").output
-        if mode == "placeholder":
-            # The placeholder shows the path, as text.
-            assert "../../secret/annex.lgd" in result.output
-    omitted = render(source, document_root=tmp_path, overrides={"attachments.render": "omit"})
-    assert "secret" not in omitted.output
-    # A path that is fine is a link; with no root, so is the one that leaves the directory.
-    assert '<a class="ld-value ld-attach" href="annex/b.lgd">Annex B</a>' in omitted.output
-    assert 'href="../../secret/annex.lgd"' in render(source, overrides={"attachments.render": "omit"}).output
+    # Where nothing in the document stands for an attachment, its title is text: a link opens no file (§8.7).
+    for root in (None, tmp_path):
+        assert "href=" not in render(source, document_root=root, overrides={"attachments.render": "omit"}).output
 
 
-def test_the_attachment_link_is_read_as_a_url(tmp_path: Path) -> None:
-    # As written the path names a directory called "%2e%2e"; as the link's URL it leaves the root.
-    source = _frontmatter("attachments:\n  - id: annex\n    title: Annex\n    file: '%2e%2e/%2e%2e/a.lgd'\n"
+def test_an_attachment_of_text_that_is_not_read_shows_its_path_in_the_marker(tmp_path: Path) -> None:
+    front = "attachments:\n  - id: annex\n    title: Annex A\n    file: ../../outside/annex.lgd\n"
+    source = _frontmatter(front).replace("Body.", "See {{attach: annex}}.")
+    for overrides in ({}, {"attachments.render": "omit"}):
+        result = render(source, document_root=tmp_path, overrides=overrides)
+        assert "[NOT PROCESSED: attachment ../../outside/annex.lgd]" in result.output
+        assert {d.rule for d in result.diagnostics} >= {"content-not-rendered", OUTSIDE}
+        assert 'href="../../' not in result.output
+
+
+def test_the_path_of_an_attachment_is_read_as_written(tmp_path: Path) -> None:
+    # The path names a directory called "%2e%2e": it is no URL, since nothing links to it.
+    source = _frontmatter("attachments:\n  - id: annex\n    title: Annex\n    file: '%2e%2e/%2e%2e/a.pdf'\n"
                           ).replace("Body.", "See {{attach: annex}}.")
-    result = render(source, document_root=tmp_path, overrides={"attachments.render": "omit"})
-    assert "href=" not in result.output
-    assert [rule for rule, _ in findings(result)] == [OUTSIDE]
-    assert findings(render(source, document_root=tmp_path)) == []
-    assert findings(render(source, overrides={"attachments.render": "omit"})) == []
+    for overrides in ({}, {"attachments.render": "omit"}):
+        assert findings(render(source, document_root=tmp_path, overrides=overrides)) == []
 
 
 def test_the_same_attachment_path_is_one_finding(tmp_path: Path) -> None:
@@ -292,12 +292,13 @@ def test_a_markdown_link_is_not_a_file_reference(tmp_path: Path) -> None:
     source = _frontmatter("").replace("Body.", "See [the file](/etc/passwd) and [up](../../a.html).")
     result = render(source, document_root=tmp_path)
     assert findings(result) == []
-    assert '<a href="/etc/passwd">the file</a>' in result.output and '<a href="../../a.html">up</a>' in result.output
+    assert [d.rule for d in result.diagnostics] == ["link-address-invalid"] * 2
+    assert "See the file and up." in result.output
 
 
 def test_the_same_path_in_two_places_is_a_finding_at_each(tmp_path: Path) -> None:
     # The validator's (since 0.5.0), one for each occurrence; the renderer adds none.
-    source = _frontmatter("").replace("Body.", "One {{include: /x.lgd}}.\n\nTwo {{include: /x.lgd}}.\n\nThree {{include: /y.lgd}}.")
+    source = _frontmatter("").replace("Body.", "![One](/x.png)\n\n![Two](/x.png)\n\n![Three](/y.png)")
     assert findings(render(source)) == [(NOT_RELATIVE, line_of(source, "One")), (NOT_RELATIVE, line_of(source, "Two")),
                                         (NOT_RELATIVE, line_of(source, "Three"))]
 
@@ -311,8 +312,8 @@ def test_the_validators_report_of_an_include_is_not_repeated(monkeypatch: pytest
     from legaldown import Diagnostic
     from legaldown import validate as real_validate
 
-    source = _frontmatter("").replace("Body.", "Before {{include: https://x.example/p.lgd}}")
-    line = line_of(source, "Before")
+    source = _frontmatter("").replace("Body.", "{{include: https://x.example/p.lgd}}")
+    line = line_of(source, "{{include")
 
     def validate(document, **kwargs):  # type: ignore[no-untyped-def]
         # The validator's report in another wording than its own: it still covers the path.
@@ -503,7 +504,7 @@ def test_root_reports_a_path_that_escapes(tmp_path: Path, capsys: pytest.Capture
     source, _ = _kind_source("include", "../../outside/part.lgd")
     assert main([str(document), "-f", "text", "--root", str(tmp_path)]) == 0
     err = capsys.readouterr().err
-    assert f"{document}:{line_of(source, 'Before')}: error: [path-outside-root] " in err
+    assert f"{document}:{line_of(source, '{{include')}: error: [path-outside-root] " in err
     assert main([str(document), "-f", "text"]) == 0
     assert "path-outside-root" not in capsys.readouterr().err
 

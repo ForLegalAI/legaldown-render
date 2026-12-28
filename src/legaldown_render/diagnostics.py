@@ -41,11 +41,11 @@ def located(line: int | None, file: str) -> dict[str, Any]:
 
 class KeyLines:
     """The lines of a document's frontmatter keys: ``KeyLines(document)(*path)``
-    is the line in the document's file of the value at *path*
-    (``("attachments", 0, "file")``), or of the nearest key above it that is
-    written, as ``SourceMap.key`` says; None when the document has no source to
-    name a line of (it was built from a dict, or changed since it was parsed)
-    or has no frontmatter.
+    is the line in the document's file of the key at *path*
+    (``("attachments", 0, "file")``; of an item of a list, where it begins),
+    or of the nearest one above it that is written; None when the document has
+    no source to name a line of (it was built from a dict, or changed since it
+    was parsed) or has no frontmatter.
 
     Whether the document still fits its source map is worked out once, when
     this is made (``SourceMap.fits`` reads the whole document), so a renderer
@@ -53,18 +53,24 @@ class KeyLines:
 
     def __init__(self, document: Document) -> None:
         source_map = document.source_map
-        self._map = source_map if source_map is not None and source_map.fits(document) else None
+        self._frontmatter = (source_map.frontmatter if source_map is not None and source_map.fits(document) else None)
 
     def __call__(self, *path: Any) -> int | None:
-        line = self._map.key(*path) if self._map is not None else None
-        return line if isinstance(line, int) else None
-
-    def has(self, *path: Any) -> bool:
-        """True if the document's source writes the frontmatter node at *path*,
-        as a key or a value (a value merged in with ``<<`` is written where it
-        is defined). A node that is not written has the line of the key above
-        it when asked for (``__call__``)."""
-        return self._map is not None and path in self._map.keys
+        if self._frontmatter is None:
+            return None
+        value, line = self._frontmatter.root, 1
+        for step in path:
+            if isinstance(step, int):
+                if not step < len(value.items):
+                    break
+                value = value.items[step]
+                line = value.line
+            else:
+                entry = value.entries.get(step)
+                if entry is None:
+                    break
+                value, line = entry.value, entry.key.line
+        return line
 
 
 def key_line(document: Document, *path: Any) -> int | None:
@@ -81,8 +87,8 @@ def repeats(found: Diagnostic, known: Iterable[Diagnostic]) -> bool:
 def record(found: Diagnostic, known: list[Diagnostic]) -> None:
     """Add *found* to *known*, unless it holds the same finding already (the
     same rule, level and message): the finding is reported once, at the lowest
-    line it was seen at (a link to the same refused URL on two lines is one
-    ``render-link-refused``, at the earlier line, whichever was found first)."""
+    line it was seen at (two includes of the same file are one
+    ``content-not-rendered``, at the earlier line, whichever was found first)."""
     for index, d in enumerate(known):
         if _same(d, found):
             if found.line is not None and (d.line is None or found.line < d.line):

@@ -1,29 +1,25 @@
 ---
-legaldown: "0.2"
+legaldown: "0.3"
 title: Services Agreement
 subtitle: Test document covering every rendered construct
-document_type: contract
-effective_date: 2026-06-01
-field_types:
-  vat-id: VAT identification number
-sides:
-  - name: providers
-    label: Provider
-    parties:
-      - name: acme
-        label: Acme
-        type: legal_entity
-        legal_name: Acme Corporation
-        identification_number: DE-12345678
-        address: 123 Main Street, Dover, DE 19901
-        representatives:
-          - name: John Smith
-            title: Chief Executive Officer
-  - name: client-group
-    parties:
-      - name: beta
-        type: legal_entity
-        legal_name: Beta Industries Inc.
+parties:
+  - id: acme
+    side: Provider
+    type: legal_entity
+    legal_name: Acme Corporation
+    identification_number: DE-12345678
+    address: 123 Main Street, Dover, DE 19901
+    representatives:
+      - name: John Smith
+        title: Chief Executive Officer
+  - id: beta
+    side: Clients
+    type: legal_entity
+    legal_name: Beta Industries Inc.
+  - id: escrow
+    type: natural_person
+    legal_name: John Novak
+    signs: false
 language: en
 attachments:
   - id: schedule-a
@@ -35,7 +31,7 @@ attachments:
 ---
 
 This Services Agreement (this "Agreement" {{def: agreement}}) is made between {{party: acme}}
-and {{party: beta}} (together with its affiliates, the {{side: client-group}}).
+and {{party: beta}} (together with its affiliates, the "Clients" {{def: clients}}).
 
 <!-- A comment is never rendered. -->
 
@@ -70,16 +66,19 @@ writing under Section {{ref: performance}}.
 
 # Fees {#fees}
 
-The Client shall pay {{money: 10000, currency=USD}} per month, and {{money: 1234.5, currency=EUR}}
-for setup, within {{duration: 30, unit=D}} of {{date: 2026-07-01}}. The Provider's VAT number is
-{{field: DE123456789, type=vat-id}}.
+The Client shall pay {{money: 10000 USD}} per month, and {{money: 1234.5 EUR}}
+for setup, within {{duration: 30 days}} of {{date: 2026-07-01}}. The Provider's VAT number is
+{{text: "DE 123,456,789"}}.
 
 | Service | Fee | Notes |
 |:---|---:|:---:|
-| Hosting | {{money: 500, currency=USD}} | per *month* |
-| Support | {{money: 250.75, currency=USD}} | see {{ref: fees}} |
+| Hosting | {{money: 500 USD}} | per *month* |
+| Support | {{money: 250.75 USD}} | see {{ref: fees}} |
 
-> The fees are fixed for the first year.
+> The fees are fixed for the first year, except:
+>
+> 3. taxes, and
+> 4. {{ref: performance}} work.
 
 ```text
 {{ref: not-a-directive-in-code}} stays literal
@@ -92,10 +91,11 @@ Inline code keeps `{{term: services}}` literal.
 # Broken References {#broken}
 
 These are deliberately wrong: {{ref: nowhere}}, {{term: nothing}}, {{date: 2026-13-45}},
-{{money: 12,000, currency=USD}}, {{money: 100, currency=XYZ}}, {{party: nobody, label=Someone}},
-{{party: Bad_Name}}, {{side: nobody}}, {{duration: -1, unit=D}}, {{duration: 3, unit=M}},
-{{field: value}}, {{trem: services}}, {{attach: schedule-z}}, {{placeholder: fee, type=widget}},
-and {{include: includes/extra.lgd}}.
+{{money: 12,000 USD}}, {{money: 100 XYZ}}, {{money: 100, currency=USD}}, {{party: nobody, label=Someone}},
+{{party: Bad_Name}}, {{duration: -1 days}}, {{duration: 3 fortnights}},
+{{text:}}, {{field: value}}, {{trem: services}}, {{attach: schedule-z}}, and {{placeholder: fee, type=widget}}.
 
-<span class="raw">Raw HTML</span> is dropped. [A safe link](https://example.com) stays;
-[an unsafe one](javascript:alert(1)) does not.
+{{include: includes/extra.lgd}}
+
+<span class="raw">Raw HTML</span> is printed. [A safe link](https://example.com) stays;
+[an unsafe one](javascript:alert(1)) does not. ![The hosting plan](images/plan.png) ![](images/unnamed.png)

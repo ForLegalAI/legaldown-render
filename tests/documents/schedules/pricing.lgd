@@ -1,11 +1,11 @@
-This Schedule sets the prices of the {{term: services}} under {{ref: services}}. {#basis}
+This Schedule sets the prices of the {{term: services}} under {{ref: services}}.
 
 - prices are in euro {#currency}
 - prices exclude VAT
 
 ## Rates {#rates}
 
-The "Base Fee" {{def: base-fee}} is the monthly fee for {{ref: hosting}}, as [published][list].
+The "Base Fee" {{def: base-fee}} is the monthly fee for {{ref: hosting}}, as [published](https://example.com/prices).
 
 ![Rate chart](charts/rates.png)
 
@@ -19,5 +19,3 @@ The "Base Fee" {{def: base-fee}} is the monthly fee for {{ref: hosting}}, as [pu
 ## Term
 
 Rates are fixed for the time in {{ref: term}}.
-
-[list]: price-list.html

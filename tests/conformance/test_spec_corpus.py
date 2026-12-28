@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 from conftest import spec_root
+from legaldown import file_loader, load_answers
 
-from legaldown_render import DocumentError, render, render_file
+from legaldown_render import DocumentError, RenderRefused, render, render_file
 
 pytestmark = pytest.mark.conformance
 
@@ -23,24 +24,29 @@ if SPEC is None:
 EXAMPLES = sorted((SPEC / "examples").rglob("*.lgd"))
 FIXTURES = sorted((SPEC / "fixtures").rglob("*.lgd"))
 
-#: The failure marker a fixture for each rule must render (§11.5, §13).
+#: The failure marker a fixture for each rule must render (§13.5): with the value after it, or closed where there is none.
 MARKERS = {
-    "ref-broken": "[BROKEN REF: ",
-    "ref-targets-attachment": "[BROKEN REF: ",
-    "term-undefined": "[UNDEFINED: ",
-    "date-invalid": "[INVALID DATE: ",
+    "ref-broken": "[BROKEN REF",
+    "ref-targets-attachment": "[BROKEN REF",
+    "ref-not-enumerated": "[BROKEN REF",
+    "attach-undeclared": "[UNKNOWN ATTACHMENT",
+    "term-undefined": "[UNDEFINED",
+    "date-invalid": "[INVALID DATE",
     "money-invalid-amount": "[INVALID AMOUNT",
-    "money-unknown-currency": "[UNKNOWN CURRENCY: ",
-    "party-unknown": "[UNKNOWN PARTY: ",
-    "side-unknown": "[UNKNOWN SIDE: ",
-    "duration-invalid-value": "[INVALID DURATION: ",
-    "duration-invalid-unit": "[INVALID DURATION UNIT",
-    "field-type-missing": "[INVALID FIELD",
-    "directive-unknown": "[UNKNOWN DIRECTIVE: ",
-    "attach-undeclared": "[UNKNOWN ATTACHMENT: ",
-    "placeholder-unknown-currency": "[UNKNOWN CURRENCY: ",
-    "placeholder-type-invalid": "[INVALID PLACEHOLDER",
+    "money-missing-currency": "[INVALID AMOUNT",
+    "duration-invalid-value": "[INVALID DURATION",
+    "duration-invalid-unit": "[INVALID DURATION",
+    "party-unknown": "[UNKNOWN PARTY",
+    "text-invalid": "[INVALID TEXT",
     "placeholder-id-malformed": "[INVALID PLACEHOLDER",
+    "placeholder-type-invalid": "[INVALID PLACEHOLDER",
+    "placeholder-type-inconsistent": "[INVALID PLACEHOLDER",  # (where the types differ, as in the basic case)
+    "placeholder-unknown-currency": "[INVALID PLACEHOLDER",
+    "choose-invalid": "[INVALID CHOICE",  # (in the text: in frontmatter it is text)
+    "directive-unknown": "[UNKNOWN DIRECTIVE",
+    "directive-malformed": "[INVALID DIRECTIVE",
+    "heading-not-plain": "[INVALID DIRECTIVE",
+    "label-invalid": "[INVALID DIRECTIVE",
 }
 
 
@@ -76,11 +82,18 @@ def _entries(folder: Path) -> list[Path]:
 @pytest.mark.parametrize("rule", sorted(MARKERS))
 def test_invalid_fixtures_render_their_markers(rule: str) -> None:
     cases = _entries(SPEC / "fixtures" / "invalid" / rule)
-    if not cases:
-        pytest.skip(f"no fixture for {rule}")
+    assert cases, f"no fixture for {rule}"
+    if rule in ("placeholder-type-inconsistent", "choose-invalid"):
+        cases = [case for case in cases if case.stem in ("basic", "refused-character")]
     for case in cases:
         output = render(case.read_text(encoding="utf-8"), format="text").output
-        assert MARKERS[rule] in output, f"{case.name} does not render {MARKERS[rule]!r}"
+        assert re.search(re.escape(MARKERS[rule]) + r"(: |\])", output), f"{case.name} does not render {MARKERS[rule]!r}"
+
+
+def test_a_currency_that_is_not_known_is_printed() -> None:
+    """A Warning, and the amount as it is written (§10.3)."""
+    result = render_file(SPEC / "fixtures" / "invalid" / "money-unknown-currency" / "basic.lgd", format="text")
+    assert "500\xa0XYZ" in result.output and result.ok
 
 
 #: The file-reference rules (§2.3, §16.2): the renderer reports them itself, since the validator does not.
@@ -129,19 +142,13 @@ ASSEMBLY = sorted(path for path in (SPEC / "fixtures" / "assembly").iterdir() if
 
 @pytest.mark.parametrize("case", ASSEMBLY, ids=lambda case: case.name)
 def test_rendering_with_answers_renders_the_assembled_document(case: Path) -> None:
-    """A template rendered with answers is its assembled document rendered
-    (§15.8); a case that needs Full, reading other files, is refused."""
-    import yaml
-
-    from legaldown_render import RenderRefused
-
+    """A template rendered with answers is its assembled document rendered (§T8). A template that needs files the renderer
+    does not process (includes, §17.1) is refused."""
     template = (case / "template.lgd").read_text(encoding="utf-8")
-    answers = yaml.safe_load((case / "answers.yaml").read_text(encoding="utf-8")) or {}
-    level = json.loads((case / "case.json").read_text(encoding="utf-8")).get("requires_level") \
-        if (case / "case.json").exists() else "core"
-    if level == "full":
+    answers = load_answers(case / "answers.yaml")
+    if (case / "expected").is_dir():
         with pytest.raises(RenderRefused):
-            render(template, answers=answers)
+            render(template, answers=answers, resolve=file_loader(case))
         return
     expected = (case / "expected.lgd").read_text(encoding="utf-8")
     for output_format in ("text", "html"):

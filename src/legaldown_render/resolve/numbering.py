@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from ..style.model import LevelFormat, Numbering, Style
+from ..style.model import Enumeration, LevelFormat, Numbering, Style, enumeration_levels, qualified_items
 from ..tree import NumberingFormats
 
 _ROMAN = (
@@ -60,6 +60,9 @@ SCHEMES: dict[str, tuple[LevelFormat, ...]] = {
     ),
 }
 
+#: The paragraphs of a section with subsections, in a style that numbers paragraphs "5.1" elsewhere (§13.2).
+PLAIN_PARAGRAPH = _level("decimal", "({n})", "({n})")
+
 #: Ordered lists under ``enumeration.ordered: renumber``.
 RENUMBERED = _level("decimal", "{n}.", "({n})")
 
@@ -78,7 +81,7 @@ _EMPTY_SECTION_RE = re.compile(r"\{section\}\.")
 def fill(template: str, **values: str) -> str:
     """*template* with ``{n}``, ``{path}``, and ``{section}`` replaced. Any
     other braces are kept as written. When *section* is given as the empty
-    string (a preamble item has no section, §4.4), ``{section}`` and ONE
+    string (there is no section number, §13.2), ``{section}`` and ONE
     immediately following ``.`` are removed first, so "{section}.{n}" gives
     "1", the same as the item's designation."""
     if values.get("section") == "":
@@ -86,13 +89,12 @@ def fill(template: str, **values: str) -> str:
     return _FIELD_RE.sub(lambda match: values.get(match.group(1), ""), template)
 
 
-def extend(designation: str, piece: str, *, textual: bool) -> str:
-    """*designation* followed by *piece*. Under the ``none`` scheme the
-    designation is heading text, so the piece is set off by a space
-    ("Termination (a)", §13.3)."""
+def extend(designation: str, piece: str, *, spaced: bool) -> str:
+    """*designation* followed by *piece*, set off by a space where the
+    designation is heading text ("Termination (a)", §13.3)."""
     if not designation:
         return piece.lstrip(".")
-    if textual:
+    if spaced:
         return f"{designation} {piece.lstrip('.')}"
     return designation + piece
 
@@ -101,11 +103,15 @@ def formats_of(style: Style) -> NumberingFormats:
     """The numbering formats *style* gives (``RenderTree.formats``): those the resolver writes labels and
     designations with, and the DOCX planner builds its numbering from."""
     enumeration = style.enumeration
+    if not enumeration.enabled and enumeration.ordered == "renumber":
+        # Only a list that a reference needs is enumerated, in the default formats (§13.2).
+        enumeration = Enumeration()
     return NumberingFormats(
         scheme=style.numbering.scheme,
         headings=() if style.numbering.scheme == "none" else heading_levels(style.numbering),
-        enumerated=tuple(enumeration.levels) if enumeration.enabled or enumeration.ordered == "enumerate" else (),
-        renumber=RENUMBERED if enumeration.ordered == "renumber" else None,
+        enumerated=enumeration_levels(enumeration),
+        qualified=qualified_items(enumeration),
+        renumber=RENUMBERED if style.enumeration.ordered == "renumber" else None,
         paragraphs=style.paragraphs.format if style.paragraphs.numbered else None,
         reference=style.references.format,
     )

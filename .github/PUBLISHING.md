@@ -121,10 +121,9 @@ for doc in ("features", "template"):
 # a contract with the content of its LegalDown attachments (item 7)
 from legaldown import file_loader
 annexes = Path("tests/documents/annexes.lgd").read_text(encoding="utf-8")
-for numbering in ("restart", "continue"):
-    data = render(annexes, format="docx", resolve=file_loader("tests/documents"),
-                  overrides={**contents, "contents.depth": 4, "attachments.numbering": numbering}).binary
-    (out / f"annexes.{numbering}.docx").write_bytes(data)
+data = render(annexes, format="docx", resolve=file_loader("tests/documents"),
+              overrides={**contents, "contents.depth": 4}).binary
+(out / "annexes.default.docx").write_bytes(data)
 
 # the document of item 8's "a level nothing numbered" line: items e and f stand on a level of their list that nothing
 # in the list numbered before them
@@ -162,8 +161,7 @@ For each file:
    returns the number. Press Enter at the start of that paragraph and update the fields: the references still
    point at the paragraph they pointed at and read right.
 6. **`none` scheme** (the `scheme-none` files): a heading referenced with `{{ref:}}` shows its title text
-   (`REF \h`), and the references inside a heading that refers to itself are plain text: no "Error! Reference source
-   not found" and no self-reference.
+   (`REF \h`): no "Error! Reference source not found".
 7. **Front and back matter.** The title block (header rows, parties) is two aligned columns without borders, the
    labels in italics; each attachment starts on a new page with `attachments.separator: page-break` and has a rule above
    it with `rule`; with `none` (`separator-none`) there is no break and no rule; the signature blocks are borderless,
@@ -177,10 +175,9 @@ For each file:
    - `\u` honours the outline levels of the attachment styles and paragraphs: the attachment titles are entries, at
      the level the table of contents gives them, in every variant that lists them. If Word does not list them, the
      fix is a `\t "Attachment Title,2"` list in the field (locale list separator permitting); report it.
-   - `annexes.restart` and `annexes.continue`: after F9 the sections of each attachment are listed under its title and
-     not among the articles; their numbers start at 1 in each attachment (`restart`) or go on from the body's
-     (`continue`); a heading added in an attachment in the style `Attachment Heading 1`, by pressing Enter at the end of
-     one, takes the next number there and changes none in the body.
+   - `annexes.default`: after F9 the sections of each attachment are listed under its title and not among the articles;
+     their numbers start at 1 in each attachment; a heading added in an attachment in the style `Attachment Heading 1`,
+     by pressing Enter at the end of one, takes the next number there and changes none in the body.
 8. **The numbering corner cases.** Make the check document with `python tests/word_check.py
    word-check/numbering-assumptions.docx` (from the repository root, in the project's environment): one row for each label
    form the planner relies on, each with the planner's assumption beside it, taken from the planner's own code, so that
@@ -221,15 +218,13 @@ For each file:
 9. **Numbering that shares a list or a counter** (`template.continental.docx`, the continental `features` file, and
    the `paragraphs-numbered` files; the planner models these from Word's documented behaviour and LibreOffice, and they are
    what only Word can confirm). After Ctrl+A, F9:
-   - Two `w:num` of one abstract list share the counter, and a `startOverride` restarts only its own level: where a section with clauses `1.1`, `1.2` is followed by a sub-heading
-     (add one to the file if the golden documents have none), the sub-heading reads `1.1` for the
-     sub-heading (restarted at a fixed value; the render reported `render-docx-shared-counter`), and the next heading
-     after it reads `1.2`, not `1.3`. Deleting that sub-heading makes the headings after it read higher (the documented
-     limit).
+   - A section with subsections (`2. Services` in the continental `features` file): its sub-headings read `2.1`, `2.2` and the
+     paragraphs under them `(1)`, `(2)`, beginning again under each. A sub-heading or a paragraph added in Word (Enter at
+     the end of one) takes the next number of its own kind and moves those after it, not those of the other kind.
    - Clauses in the continental style (`5.1`, `5.2`) are not in the table of contents and not in the navigation pane
      (they have no heading style). Under each clause the nested list reads `a)`, `b)`, and a new clause (Enter at the end
      of a clause, typing) restarts it at `a)` under that clause; so does a sub-sub-list (`i)`). A list nested three
-     levels under a clause (`1.1.1`) is a separate list that restarts by a fixed setting (reported `render-docx-static-restart`).
+     levels under a clause is a separate list that restarts by a fixed setting (reported `render-docx-static-restart`).
    - A level of the heading list whose text names levels around ones nothing numbers (part B of the check document: levels
      3 to 5 unused, the nested level `%1.%2(%6)`): the nested items read `1.1(a)`, `1.1(b)`, and `1.2(a)` under the next
      item, never `1.1.0.0.0(a)` and never continuing after a new item. This is the layout of a `{path}` label under a

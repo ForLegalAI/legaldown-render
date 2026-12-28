@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Services Agreement</title>
-<meta name="generator" content="legaldown-render 0.10.0">
+<meta name="generator" content="legaldown-render 0.11.0">
 <style>
 .ld-document { margin: 0 auto; padding: 2rem 1rem; }
 .ld-title { font-size: 1.5em; text-align: center; margin: 0 0 0.25em; }
@@ -80,9 +80,6 @@ body { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 11p
 <header class="ld-title-block">
 <h1 class="ld-title">Services Agreement</h1>
 <p class="ld-subtitle">Test document covering every rendered construct</p>
-<dl class="ld-header">
-<dt>Effective date</dt><dd><span class="ld-value ld-date">June 1, 2026</span></dd>
-</dl>
 <div class="ld-parties">
 <div class="ld-side">
 <p class="ld-side-label">Provider</p>
@@ -96,21 +93,26 @@ body { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 11p
 </div>
 </div>
 <div class="ld-side">
-<p class="ld-side-label">Client Group</p>
+<p class="ld-side-label">Clients</p>
 <div class="ld-party">
 <p class="ld-party-name">Beta Industries Inc.</p>
+</div>
+</div>
+<div class="ld-side">
+<div class="ld-party">
+<p class="ld-party-name">John Novak</p>
 </div>
 </div>
 </div>
 </header>
 <div class="ld-preamble">
-<p class="ld-p">This Services Agreement (this <dfn class="ld-defined ld-style-bold" id="def:agreement">Agreement</dfn>) is made between <span class="ld-value ld-party">Acme</span>
-and <span class="ld-value ld-party">Beta Industries Inc.</span> (together with its affiliates, the <span class="ld-value ld-side">Client Group</span>).</p>
+<p class="ld-p">This Services Agreement (this "<dfn class="ld-defined ld-style-bold" id="def:agreement">Agreement</dfn>") is made between <span class="ld-value ld-party">Acme Corporation</span>
+and <span class="ld-value ld-party">Beta Industries Inc.</span> (together with its affiliates, the "<dfn class="ld-defined ld-style-bold" id="def:clients">Clients</dfn>").</p>
 </div>
 <section class="ld-section ld-level-1" id="definitions">
 <h2 class="ld-heading"><span class="ld-number">1.</span> <span class="ld-heading-text">Definitions</span></h2>
-<p class="ld-p"><dfn class="ld-defined ld-style-bold" id="def:services">Services</dfn> means the services described in <a class="ld-value ld-attach" href="#schedule-a">Schedule A: Service Description</a>.</p>
-<p class="ld-p"><dfn class="ld-defined ld-style-bold" id="def:business-day">Business Day</dfn> means a day on which banks are open in Delaware.</p>
+<p class="ld-p">"<dfn class="ld-defined ld-style-bold" id="def:services">Services</dfn>" means the services described in <a class="ld-value ld-attach" href="#schedule-a">Schedule A: Service Description</a>.</p>
+<p class="ld-p">"<dfn class="ld-defined ld-style-bold" id="def:business-day">Business Day</dfn>" means a day on which banks are open in Delaware.</p>
 </section>
 <section class="ld-section ld-level-1" id="services">
 <h2 class="ld-heading"><span class="ld-number">2.</span> <span class="ld-heading-text">Services</span></h2>
@@ -143,7 +145,7 @@ writing under Section <a class="ld-ref" href="#performance">2.1</a>.</p>
 <h2 class="ld-heading"><span class="ld-number">3.</span> <span class="ld-heading-text">Fees</span></h2>
 <p class="ld-p">The Client shall pay <span class="ld-value ld-money">$10,000.00</span> per month, and <span class="ld-value ld-money">€1,234.50</span>
 for setup, within <span class="ld-value ld-duration">30 days</span> of <span class="ld-value ld-date">July 1, 2026</span>. The Provider's VAT number is
-<span class="ld-value ld-field">DE123456789</span>.</p>
+<span class="ld-value ld-text">DE 123,456,789</span>.</p>
 <table class="ld-table">
 <thead><tr>
 <th style="text-align: left">Service</th>
@@ -156,7 +158,11 @@ for setup, within <span class="ld-value ld-duration">30 days</span> of <span cla
 </tbody>
 </table>
 <blockquote class="ld-quote">
-<p class="ld-p">The fees are fixed for the first year.</p>
+<p class="ld-p">The fees are fixed for the first year, except:</p>
+<ol class="ld-list ld-enumerated">
+<li><span class="ld-label">3.</span><div class="ld-item"><p class="ld-p">taxes, and</p></div></li>
+<li><span class="ld-label">4.</span><div class="ld-item"><p class="ld-p"><a class="ld-ref" href="#performance">2.1</a> work.</p></div></li>
+</ol>
 </blockquote>
 <pre class="ld-code"><code class="language-text">{{ref: not-a-directive-in-code}} stays literal
 </code></pre>
@@ -165,23 +171,25 @@ for setup, within <span class="ld-value ld-duration">30 days</span> of <span cla
 </section>
 <section class="ld-section ld-level-1" id="broken">
 <h2 class="ld-heading"><span class="ld-number">4.</span> <span class="ld-heading-text">Broken References</span></h2>
-<p class="ld-p">These are deliberately wrong: <mark class="ld-failure">[BROKEN REF: nowhere]</mark>, <mark class="ld-failure">[UNDEFINED: nothing]</mark>, <mark class="ld-failure">[INVALID DATE: 2026-13-45]</mark>,
-<mark class="ld-failure">[INVALID AMOUNT]</mark>, <mark class="ld-failure">[UNKNOWN CURRENCY: XYZ]</mark>, <mark class="ld-failure">[UNKNOWN PARTY: nobody]</mark>,
-<mark class="ld-failure">[INVALID PARTY: Bad_Name]</mark>, <mark class="ld-failure">[UNKNOWN SIDE: nobody]</mark>, <mark class="ld-failure">[INVALID DURATION: -1]</mark>, <mark class="ld-failure">[INVALID DURATION UNIT: M]</mark>,
-<mark class="ld-failure">[INVALID FIELD: value]</mark>, <mark class="ld-failure">[UNKNOWN DIRECTIVE: trem]</mark>, <mark class="ld-failure">[UNKNOWN ATTACHMENT: schedule-z]</mark>, <mark class="ld-failure">[INVALID PLACEHOLDER: fee]</mark>,
-and <mark class="ld-failure">[NOT PROCESSED: include includes/extra.lgd]</mark>.</p>
-<p class="ld-p">Raw HTML is dropped. <a href="https://example.com">A safe link</a> stays;
-an unsafe one does not.</p>
+<p class="ld-p">These are deliberately wrong: <mark class="ld-failure">[NOT PROCESSED: ref nowhere]</mark>, <mark class="ld-failure">[NOT PROCESSED: term nothing]</mark>, <mark class="ld-failure">[INVALID DATE: 2026-13-45]</mark>,
+<mark class="ld-failure">[INVALID DIRECTIVE: money]</mark>, <span class="ld-value ld-money">100 XYZ</span>, <mark class="ld-failure">[INVALID AMOUNT: 100]</mark>, <mark class="ld-failure">[UNKNOWN PARTY: nobody]</mark>,
+<mark class="ld-failure">[UNKNOWN PARTY: Bad_Name]</mark>, <mark class="ld-failure">[INVALID DURATION: -1 days]</mark>, <mark class="ld-failure">[INVALID DURATION: 3 fortnights]</mark>,
+<mark class="ld-failure">[INVALID TEXT]</mark>, <mark class="ld-failure">[UNKNOWN DIRECTIVE: field]</mark>, <mark class="ld-failure">[UNKNOWN DIRECTIVE: trem]</mark>, <mark class="ld-failure">[UNKNOWN ATTACHMENT: schedule-z]</mark>, and <mark class="ld-failure">[INVALID PLACEHOLDER: fee]</mark>.</p>
+<p class="ld-p"><mark class="ld-failure">[NOT PROCESSED: include includes/extra.lgd]</mark></p>
+<p class="ld-p">&lt;span class="raw"&gt;Raw HTML&lt;/span&gt; is printed. <a href="https://example.com">A safe link</a> stays;
+an unsafe one does not. <img src="images/plan.png" alt="The hosting plan"> <img src="images/unnamed.png" alt=""></p>
 </section>
 <section class="ld-attachments ld-separator-page-break" id="ld:attachments">
 <h2 class="ld-attachments-heading">Attachments</h2>
 <section class="ld-attachment" id="schedule-a">
 <h3 class="ld-attachment-title">Schedule A: Service Description</h3>
-<p class="ld-attachment-file">File: attachments/service-description.lgd</p>
+<div class="ld-preamble">
+<p class="ld-p"><mark class="ld-failure">[NOT PROCESSED: attachment attachments/service-description.lgd]</mark></p>
+</div>
 </section>
 <section class="ld-attachment" id="exhibit-1">
 <h3 class="ld-attachment-title">Exhibit 1: Price List</h3>
-<p class="ld-attachment-file">File: attachments/price-list.pdf</p>
+<p class="ld-attachment-file">price-list.pdf</p>
 </section>
 </section>
 <section class="ld-signatures" aria-label="Signatures">
@@ -195,7 +203,7 @@ an unsafe one does not.</p>
 <p>Place:</p>
 </div>
 <div class="ld-signature">
-<p class="ld-signature-side">Client Group</p>
+<p class="ld-signature-side">Clients</p>
 <p class="ld-signature-party">Beta Industries Inc.</p>
 <div class="ld-signatory"><div class="ld-signature-line"></div>
 <p>Name: </p>

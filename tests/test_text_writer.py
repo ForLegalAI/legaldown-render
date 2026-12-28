@@ -12,15 +12,12 @@ from legaldown_render.writers import TextWriter
 
 FRONT = """---
 title: T
-sides:
-  - name: providers
-    label: Provider
-    parties:
-      - name: acme
-        label: Acme
-        type: legal_entity
-        legal_name: Acme Corporation
-        identification_number: DE-1
+parties:
+  - id: acme
+    side: Provider
+    type: legal_entity
+    legal_name: Acme Corporation
+    identification_number: DE-1
 attachments:
   - id: sch-a
     title: Schedule A
@@ -28,11 +25,12 @@ attachments:
   - id: sch-b
     title: Schedule B
     file: b.pdf
-effective_date: 2026-06-01
 questions:
-  - id: forum
+  forum:
     type: choice
-    options: [courts, arb]
+    choices:
+      courts: Courts
+      arb: Arbitration
 ---
 """
 
@@ -47,12 +45,12 @@ def text(body: str, **overrides: object) -> str:
 def test_a_separator_precedes_each_attachment(separator: str) -> None:
     output = text("# A\n\nBody.\n", **{"attachments.separator": separator})
     # The heading stays with the first attachment; a rule falls before it and between attachments.
-    assert "Body.\n\n---\n\nAttachments\n\nSchedule A\nFile: a.lgd\n\n---\n\nSchedule B\nFile: b.pdf\n" in output
+    assert "Body.\n\n---\n\nAttachments\n\nSchedule A\n\n[NOT PROCESSED: attachment a.lgd]\n\n---\n\nSchedule B\nb.pdf\n" in output
 
 
 def test_none_prints_no_separator_around_attachments() -> None:
     output = text("# A\n\nBody.\n", **{"attachments.separator": "none"})
-    assert "Body.\n\nAttachments\n\nSchedule A\nFile: a.lgd\n\nSchedule B\nFile: b.pdf\n" in output
+    assert "Body.\n\nAttachments\n\nSchedule A\n\n[NOT PROCESSED: attachment a.lgd]\n\nSchedule B\nb.pdf\n" in output
     # The one `---` left is the one before the signatures.
     assert output.count("---") == 1
     assert output.index("---") > output.index("Schedule B")
@@ -174,16 +172,9 @@ def test_a_blanked_label_drops_its_prefix_in_party_details() -> None:
     assert ": DE-1" not in output
 
 
-def test_a_blanked_title_block_label_drops_its_prefix() -> None:
-    output = text("# A\n\nBody.\n", **{"labels.effective_date": ""})
-    assert "\nJune 1, 2026\n" in output
-    assert ": June 1, 2026" not in output
-
-
 def test_a_label_still_prefixes_its_value() -> None:
     output = text("# A\n\nBody.\n")
     assert "Identification No.: DE-1" in output
-    assert "Effective date: June 1, 2026" in output
 
 
 def test_a_blanked_signature_label_prints_the_value_alone() -> None:
@@ -200,7 +191,7 @@ def test_a_signature_row_with_no_label_and_no_value_is_omitted() -> None:
 
 
 def test_a_blanked_signature_label_with_a_representative_shows_the_name() -> None:
-    source = FRONT.replace("identification_number: DE-1", "representatives:\n          - name: John Smith\n"
-                           "            title: CEO") + "# A\n\nBody.\n"
+    source = FRONT.replace("identification_number: DE-1", "representatives:\n      - name: John Smith\n"
+                           "        title: CEO") + "# A\n\nBody.\n"
     output = render(source, format="text", overrides={"labels.signature_name": "", "labels.signature_title": ""}).output
     assert "______________________________\nJohn Smith\nCEO\nDate:\nPlace:\n" in output

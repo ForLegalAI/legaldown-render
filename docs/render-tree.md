@@ -36,10 +36,10 @@ dataclasses. The docstrings in [`tree.py`](../src/legaldown_render/tree.py) desc
 | Part | Names |
 |---|---|
 | The document | `RenderTree`, with `NumberingFormats` (and its `LevelFormat`s), `ContentsEntry`, `SideInfo`/`PartyInfo`, `AttachmentPart`, `SignatureParty` |
-| Sections | `Section`, in `RenderTree.sections`: kept flat, in document order (`level` gives the hierarchy). It is not a `Block`; its `blocks` are. An `AttachmentPart` whose file was read has its own `preamble` and `sections` (levels from 1 again, `unit` and `anchor` unique in the whole tree), and an empty `file` |
+| Sections | `Section`, in `RenderTree.sections`: kept flat, in document order (`level` gives the hierarchy). It is not a `Block`; its `blocks` are. An `AttachmentPart` whose file was read has its own `preamble` and `sections` (levels from 1 again, `unit` and `anchor` unique in the whole tree), and an empty `file`; one that was not read has the marker in its `preamble`; and any other format is a slip sheet, whose `file` is the name of its file |
 | Blocks (`Block`) | `Paragraph`, `List`/`ListItem` (`ListFamily`), `Quote`, `DraftingNote`, `CodeBlock`, `Table`, `Rule` |
 | Inlines (`ResolvedInline`) | `Text`, `SoftBreak`, `HardBreak`, `Emphasis`, `Strong`, `Code`, `Link`, `Image`, `CrossRef`, `TermRef`, `DefinedTerm`, `Value`, `Blank`, `Choice`, `FailureMarker` |
-| Helpers | `assert_resolved`, `is_resolved`, `iter_inlines`, `iter_tree_inlines`, `plain_text`, `has_visible_content`, `tree_anchors` |
+| Helpers | `assert_resolved`, `is_resolved`, `iter_inlines`, `iter_tree_inlines`, `plain_text`, `has_visible_content`, `image_text`, `tree_anchors` |
 
 What a writer draws, and where it comes from:
 
@@ -50,11 +50,15 @@ What a writer draws, and where it comes from:
 - **Anchors and links.** `anchor` on sections, items, paragraphs, defined terms and attachments,
   and `RenderTree.attachments_anchor`. A `CrossRef.target` or a `TermRef.target` is an anchor of
   the same tree (without `#`). `CrossRef.before` and `.after` are the parts of its `text` that name the
-  attachment it points into ("Schedule 1, "), and `.reference` the rest. `Value.href` is `"#"` and an anchor for `{{attach:}}`, else a URL or
-  file path. A `Link.href` is as the author wrote it, so it may be an in-document `#anchor` too.
-  Anchors can contain `:` (`def:fee`, `ld:attachments`). `tree_anchors()` gives every anchor of the tree, so a
-  writer can tell an authored `#…` link to one of them from a link to something else.
-- **Text.** Every inline holds its display text; `plain_text()` joins it.
+  file it points into (" (Schedule 1)"), and `.reference` the rest. `Value.href` is `"#"` and an anchor for `{{attach:}}`, else None.
+  A `Link.href` is as the author wrote it, whatever it is: make a link of it only for an `http`, `https`, `mailto` or `tel`
+  address (§8.7), and show the text alone for any other.
+  Anchors can contain `:` (`def:fee`, `ld:attachments`). `tree_anchors()` gives every anchor of the tree.
+- **Text.** Every inline holds its display text; `plain_text()` joins it. The quotation marks
+  around a `DefinedTerm` are `Text` nodes beside it, absent where the style leaves them out. `image_text()` is what stands for an
+  image in a format that shows none.
+- **Lists.** An item of a list in a quote has the `label` its source writes and no `number` (`List.family` is `written`,
+  `List.quoted` is True).
 - **Conditions.** `condition_label` is the text to show for a conditional unit in the template
   view, or None.
 - **Labels of the front and back matter.** `contents_label`, `attachments_label`,
@@ -80,7 +84,7 @@ and `assert_resolved()` raises `InternalError` if it does.
 
 Before 1.0, the tree follows the same rules as the rest of the API:
 
-- **A patch release (0.6.x) never changes it** in a way that breaks a reader: no field or node type
+- **A patch release (0.11.x) never changes it** in a way that breaks a reader: no field or node type
   is removed, renamed or given another meaning.
 - **A minor release (0.x) may**, and its release notes ([roadmap](roadmap.md)) list every change
   to the tree. Where it can, a renamed name keeps working, with a `DeprecationWarning`, until the

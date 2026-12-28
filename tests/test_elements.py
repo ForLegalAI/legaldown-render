@@ -15,20 +15,16 @@ from legaldown_render.writers import stylesheet
 
 SOURCE = """---
 title: Agreement
-sides:
-  - name: buyers
-    label: Buyer
-    parties:
-      - name: acme
-        type: legal_entity
-        legal_name: Acme Corporation
-        registered_address: 1 Main Street
-  - name: sellers
-    label: Seller
-    parties:
-      - name: beta
-        type: legal_entity
-        legal_name: Beta Ltd
+parties:
+  - id: acme
+    side: Buyer
+    type: legal_entity
+    legal_name: Acme Corporation
+    address: 1 Main Street
+  - id: beta
+    side: Seller
+    type: legal_entity
+    legal_name: Beta Ltd
 effective_date: 2026-01-02
 ---
 
@@ -242,7 +238,7 @@ def paragraph_styles(root: ET.Element) -> list[tuple[str | None, str]]:
 
 
 def test_which_paragraphs_take_the_list_table_and_party_styles() -> None:
-    used = paragraph_styles(docx_parts()["word/document.xml"])
+    used = paragraph_styles(docx_parts(**{"title_block.effective_date": True})["word/document.xml"])
     assert ("ListParagraph", "item one") in used
     assert ("ListParagraph", "a second paragraph of item one") in used  # the whole item, as in HTML
     assert ("ListParagraph", "nested item") in used

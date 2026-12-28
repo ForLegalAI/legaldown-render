@@ -19,17 +19,25 @@ def test_render_to_file_infers_the_format(tmp_path: Path, capsys: pytest.Capture
     assert main([FEATURES, "-o", str(out)]) == 0
     assert out.read_text(encoding="utf-8").startswith("Services Agreement")
     err = capsys.readouterr().err
-    assert "[ref-broken]" in err
+    assert "[party-unknown]" in err
     # A validator finding names its line, as the validator's CLI prints it.
     assert f"{FEATURES}:100: warning: [raw-html]" in err
 
 
 def test_style_set_and_locale(capsys: pytest.CaptureFixture[str]) -> None:
     assert main([FEATURES, "-f", "text", "-q", "--style", "outline", "--set", "enumeration.enabled=false",
-                 "--locale", "cs-CZ"]) == 0
+                 "--locale", "en-GB"]) == 0
     output = capsys.readouterr().out
     assert "II. Services" in output
-    assert "1. června 2026" in output
+    assert "1 July 2026" in output
+
+
+def test_a_locale_of_another_language_than_the_documents_is_not_used(capsys: pytest.CaptureFixture[str]) -> None:
+    # §10.1: the words of a value are in the document's language, whatever locale is asked for.
+    assert main([FEATURES, "-f", "text", "--locale", "cs-CZ"]) == 0
+    captured = capsys.readouterr()
+    assert "July 1, 2026" in captured.out
+    assert "warning: [render-locale-fallback]" in captured.err
 
 
 def test_bad_setting_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
@@ -42,17 +50,18 @@ def test_strict_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
     assert "refused" in capsys.readouterr().err
 
 
-def test_final_with_strict_exits_1(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+def test_final_exits_1_on_an_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     template = str(DOCUMENTS / "template.lgd")
-    assert main([template, "--final", "--quiet", "-o", str(tmp_path / "out.html")]) == 0
-    assert main([template, "--final", "--strict"]) == 1
+    out = tmp_path / "out.html"
+    assert main([template, "--final", "-o", str(out)]) == 1
+    assert not out.exists()
     assert "template-construct-present" in capsys.readouterr().err
 
 
 def test_answers_file(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     template = str(DOCUMENTS / "template.lgd")
     answers = tmp_path / "answers.yaml"
-    answers.write_text("client-name: Beta Ltd\nfee: '5000.00'\nnon-solicit: false\nforum: courts\n", encoding="utf-8")
+    answers.write_text("client-name: Beta Ltd\nfee: 5000.00 EUR\nnon-solicit: false\nforum: courts\n", encoding="utf-8")
     assert main([template, "--answers", str(answers), "-f", "text", "-q"]) == 0
     output = capsys.readouterr().out
     assert "Disputes are resolved by the courts." in output and "arbitration" not in output
@@ -64,8 +73,8 @@ def test_answers_file(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(("content", "message"), [
     (None, "cannot read"),
-    ("- a list\n", "mapping"),
-    ("date: 2026-13-45\n", "cannot read the answers"),
+    ("- a list\n", "answers.yaml, line 1: it is not a map of fields"),
+    ("a: \"open\n", "cannot read the answers"),
 ])
 def test_unreadable_answers_exit_1(capsys: pytest.CaptureFixture[str], tmp_path: Path, content: str | None,
                                    message: str) -> None:

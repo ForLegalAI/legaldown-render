@@ -13,10 +13,10 @@ Safety (docs/architecture.md): every text node and attribute is escaped, raw
 HTML from the source never reaches this writer (§8.7), and a link whose URL
 is empty or uses a scheme outside the allow-list
 (:data:`~legaldown_render.urls.LINK_SCHEMES`, judged as a browser reads the
-URL: script, ``file:``, ``data:``, protocol handlers) renders as its text
-alone, and the resolver reports it. Every other link is a hyperlink (§8.7).
-This check is the gate for every ``href`` and ``src`` the writer emits (a link,
-an image, a value's link): the builder turns markdown-it's own check off.
+URL: script, ``file:``, a path) renders as its text
+alone, and the validator reports it. Every other link is a hyperlink (§8.7).
+This check is the gate for every ``href`` the writer emits that is not a link
+within the document: the builder turns markdown-it's own check off.
 An image path that is not relative (§2.3) never gets here: resolution has
 replaced the image with its alt text and reported it.
 """
@@ -59,12 +59,13 @@ from ..tree import (
     Text,
     Value,
     has_visible_content,
+    image_text,
     plain_text,
     tree_anchors,
 )
-from ..urls import displayed_url, is_link_target, is_safe_href
+from ..urls import displayed_url, is_link_target, is_relative_path
 
-__all__ = ["HtmlWriter", "check_id_prefix", "check_scope", "is_safe_href", "stylesheet"]
+__all__ = ["HtmlWriter", "check_id_prefix", "check_scope", "stylesheet"]
 
 _ID_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 
@@ -124,9 +125,8 @@ class HtmlWriter:
 
     def _url(self, href: str) -> str:
         """The escaped ``href`` value of a URL: a ``#`` link to an anchor of the
-        tree (an ``{{attach:}}``, or one the author wrote) gets the prefix; any
-        other, a bare ``#`` and a ``#`` link to an id of the host page included,
-        is left as it is."""
+        tree (an ``{{attach:}}``) gets the prefix; any
+        other is left as it is."""
         fragment = href[1:] if href.startswith("#") else ""
         if fragment and (self._anchors is None or fragment in self._anchors):
             return self._href(fragment)
@@ -180,7 +180,9 @@ class HtmlWriter:
         if tree.sides:
             parts.append('<div class="ld-parties">')
             for side in tree.sides:
-                parts.append(f'<div class="ld-side">\n<p class="ld-side-label">{self.inlines(side.label)}</p>')
+                parts.append('<div class="ld-side">')
+                if side.label:
+                    parts.append(f'<p class="ld-side-label">{self.inlines(side.label)}</p>')
                 for party in side.parties:
                     parts.append(f'<div class="ld-party">\n<p class="ld-party-name">{self.inlines(party.name)}</p>')
                     if party.details:
@@ -271,7 +273,8 @@ class HtmlWriter:
         parts = [f'<section class="ld-signatures" aria-label="{_attr(labels["heading"])}">']
         for signature in signatures:
             parts.append('<div class="ld-signature">')
-            parts.append(f'<p class="ld-signature-side">{self.inlines(signature.side)}</p>')
+            if signature.side:
+                parts.append(f'<p class="ld-signature-side">{self.inlines(signature.side)}</p>')
             parts.append(f'<p class="ld-signature-party">{self.inlines(signature.name)}</p>')
             for name, title in signature.signatories or (((), ()),):
                 parts.append('<div class="ld-signatory"><div class="ld-signature-line"></div>')
@@ -387,9 +390,9 @@ class HtmlWriter:
                 self._in_link = outer
                 return f'<a href="{self._url(href)}"{title_attr}>{content}</a>'
             case Image(src=src, children=children, title=title):
+                if not is_relative_path(src):
+                    return self.inlines(image_text(inline))
                 alt = plain_text(children)
-                if not is_safe_href(src):
-                    return _text(alt)
                 title_attr = f' title="{_attr(plain_text(title))}"' if title else ""
                 return f'<img src="{_attr(src)}" alt="{_attr(alt)}"{title_attr}>'
             case CrossRef(text=text, target=target):
@@ -406,7 +409,7 @@ class HtmlWriter:
                 anchor_attr = self._id(anchor)
                 return f'<{tag} class="ld-defined ld-style-{style}"{anchor_attr}>{self.inlines(children)}</{tag}>'
             case Value(kind=kind, text=text, href=href):
-                if href and is_safe_href(href) and not self._in_link:
+                if href and (href.startswith("#") or is_link_target(href)) and not self._in_link:
                     return f'<a class="ld-value ld-{kind}" href="{self._url(href)}">{_text(text)}</a>'
                 return f'<span class="ld-value ld-{kind}">{_text(text)}</span>'
             case Blank(id=identifier, text=text, prompt=prompt):

@@ -1,7 +1,6 @@
 ---
-legaldown: "0.2"
+legaldown: "0.3"
 title: Hosting Agreement
-document_type: contract
 language: en
 questions:
   backup:
@@ -29,7 +28,7 @@ This Hosting Agreement (the "Agreement" {{def: agreement}}) is between the Provi
 # Services {#services}
 
 The "Services" {{def: services}} are priced in {{attach: pricing}}, at the rates in {{ref: rates}} less the
-discount in {{ref: volume}}. The {{term: base-fee}} is due monthly. {{ref: basis}} and {{ref: currency}} apply.
+discount in {{ref: volume}}. The {{term: base-fee}} is due monthly. {{ref: currency}} applies.
 
 - hosting {#hosting}
 - support, see {{attach: brochure}}

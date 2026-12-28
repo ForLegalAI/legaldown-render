@@ -66,7 +66,7 @@ def test_every_xml_part_has_a_schema_except_the_core_properties() -> None:
     {"page.margin": "25MM 1IN", "typography.font_size": "12PT"},
 ])
 def test_the_settings_that_shape_the_parts_keep_them_valid(overrides: dict) -> None:
-    source = ("---\nlegaldown: '0.2'\ntitle: Agreement\nversion: '1'\neffective_date: 2026-01-02\n---\n\n"
+    source = ("---\nlegaldown: '0.3'\ntitle: Agreement\nversion: '1'\neffective_date: 2026-01-02\n---\n\n"
               "# One\n\ntext\n\n## Two\n\ntext\n")
     assert validation_errors(make(source, overrides=overrides)) == []
 

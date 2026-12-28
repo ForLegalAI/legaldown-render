@@ -13,8 +13,8 @@ time, under a style template (§13.7)::
     with open("contract.html", "w", encoding="utf-8", newline="\n") as output:
         output.write(result.output)
 
-Parsing and Core validation come from legaldown-validator; this package
-claims the Rendering conformance level (§17.3). Exact coverage:
+Parsing and validation come from legaldown-validator; this package claims
+"Render, one file" (§17.1). Exact coverage:
 https://github.com/ForLegalAI/legaldown-render/blob/main/CONFORMANCE.md
 
 ``result.tree`` is the resolved render tree; its node types are public in
@@ -27,18 +27,18 @@ from .errors import DocumentError, InternalError, OptionsError, RenderError, Ren
 from .style import Style, builtin_styles, dump_style, load_style
 from .tree import RenderTree
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 #: The LegalDown specification version this renderer targets.
-SPEC_VERSION = "0.2"
+SPEC_VERSION = "0.3"
 
-#: Conformance level per specification §17.
-CONFORMANCE_LEVEL = "rendering"
+#: What this renderer claims (§17.1), and for which files, in the form of ``legaldown.CAPABILITIES``.
+CAPABILITIES: dict[str, str] = {"render": "one file"}
 
 __all__ = [
     "__version__",
     "SPEC_VERSION",
-    "CONFORMANCE_LEVEL",
+    "CAPABILITIES",
     "render",
     "render_file",
     "RenderOptions",

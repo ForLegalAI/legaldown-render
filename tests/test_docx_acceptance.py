@@ -140,6 +140,10 @@ def shown_corpus() -> dict[str, tuple[Shown, ...]]:
 # -- Comparing -----------------------------------------------------------------------------------------------------
 
 
+#: A rule or a signing line in the text writer's output.
+RULE = r"-{3,}|_{3,}"
+
+
 def squeeze(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip()
 
@@ -175,12 +179,14 @@ def normalise(written: str, shown: str, tree: RenderTree) -> tuple[list[str], li
     """The lines of the plain-text writer's output *written* and of the text LibreOffice *shown*, made comparable, and the
     page numbers of the contents. The formats differ by nature in these ways, each undone here and in no other:
 
-    * a rule (``---``) and a signing line (``____``) are borders of paragraphs and cells in the DOCX, not text;
+    * a rule (``---``) and a signing line (``____``) are borders of paragraphs and cells in the DOCX, not text (a line that
+      a document itself writes so, in a code block for one, is left out on both sides);
     * a table is pipes and a separator row in the text and cells in the DOCX (tests/lo/uno_text.py reads one line a cell): a row is
       compared as the words of its cells, however many lines they take, so that a text laid out by row would do as well;
-    * a quote's ``>`` is the indent of a style in the DOCX;
+    * a quote's ``>`` is the indent of a style in the DOCX, and the ``-`` of a bullet is a symbol that LibreOffice leaves out
+      of the text it shows;
     * a link's ``<url>`` after its text is the target of the hyperlink;
-    * a condition label (§15.8) and the label of a drafting note are in ``[ ]`` in the text and a styled run in the DOCX,
+    * a condition label (§T8) and the label of a drafting note are in ``[ ]`` in the text and a styled run in the DOCX,
       the label of a heading or an attachment is a line of its own in the text and a run of the title's paragraph in the
       DOCX, and the label of a numbered paragraph stands before its number in the text and after it in the DOCX
       (the number is drawn by Word before the paragraph);
@@ -189,6 +195,7 @@ def normalise(written: str, shown: str, tree: RenderTree) -> tuple[list[str], li
       taken off and returned (their pages are not the renderer's to promise);
     * white space is not compared.
     """
+    bulleted = any(isinstance(unit, ListItem) and not unit.label for unit in blocks_of(tree))
     labels = {unit.condition_label for unit in blocks_of(tree) if getattr(unit, "condition_label", None)}
     labels |= {unit.label for unit in blocks_of(tree) if isinstance(unit, DraftingNote) and unit.label}
     labels |= {entry.condition_label for entry in tree.contents if entry.condition_label}
@@ -206,13 +213,15 @@ def normalise(written: str, shown: str, tree: RenderTree) -> tuple[list[str], li
     items: list[tuple[str, bool]] = []
     for raw in written.splitlines():
         line = raw.strip()
-        if re.fullmatch(r"-{3,}|_{3,}", line) or re.fullmatch(r"\|[:\-| ]+\|", line):
+        if re.fullmatch(RULE, line) or re.fullmatch(r"\|[:\-| ]+\|", line):
             continue
         if line.startswith("|") and line.endswith("|"):
-            cells = [squeeze(cell) for cell in re.split(r"(?<!\\)\|", line[1:-1])]
+            cells = [squeeze(cell.replace("\\|", "|")) for cell in re.split(r"(?<!\\)\|", line[1:-1])]
             items.append((squeeze(" ".join(cells)), True))
             continue
-        line = re.sub(r" <[^<>\s]*>", "", re.sub(r"^(>\s?)+", "", line))
+        line = re.sub(r" <(?:https?|mailto|tel):[^<>\s]*>", "", re.sub(r"^(>\s?)+", "", line))
+        if bulleted:
+            line = re.sub(r"^- ", "", line)
         for label in labels:
             line = line.replace(f"[{label}]", label)
         for condition, number in swaps:
@@ -235,7 +244,7 @@ def normalise(written: str, shown: str, tree: RenderTree) -> tuple[list[str], li
             if entry:
                 squeezed[position] = squeeze(entry[1])
                 pages.append(int(entry[2]))
-    shown_lines = [line for line in squeezed if line]
+    shown_lines = [line for line in squeezed if line and not re.fullmatch(RULE, line)]
 
     # A row that the text writer prints on one line is read from as many lines of LibreOffice's as it takes to say the
     # same words (one a cell, as tests/lo/uno_text.py reads the document, but not by that alone).
@@ -270,14 +279,6 @@ GAP_LINES: dict[tuple[str, str], list[tuple[str, str]]] = {
     ("outline", "stress/letters"): [
         ("(ab) item 28", "(bb) item 28"), ("(ac) item 29", "(cc) item 29"), ("(ad) item 30", "(dd) item 30"),
         ("(ae) item 31", "(ee) item 31"), ("Ref I(a) I(z) I(aa) I(ab) I(ae)", "Ref I(a) I(z) I(aa) I(bb) I(ee)")],
-    # a list that cannot show the section's number draws its own counter alone -- render-docx-section-label
-    ("continental", "stress/qualified"): [("1.1 deeper", "1 deeper")],
-    ("continental", "stress/paths"): [("1.1 four", "1 four"), ("1.1 seven", "1 seven")],
-    ("continental", "stress/ordered paths"): [
-        ("1.1 four", "1 four"), ("1.2 four b", "2 four b"), ("1.1 four c", "1 four c"), ("1.1 y", "1 y"), ("1.1 w", "1 w")],
-    ("continental", "stress/deep"): [
-        ("1.1 level 3", "1 level 3"), ("1.1 level 6", "1 level 6"), ("1.1 level 9", "1 level 9"),
-        ("1.1 level 9 again", "1 level 9 again")],
 }
 
 
@@ -315,7 +316,7 @@ def test_libreoffice_shows_every_document_as_the_text_writer_prints_it(style: st
 def test_the_corpus_is_not_vacuous_and_every_gap_is_one_the_plan_reports() -> None:
     """The comparison reaches what it is meant to: the specification's documents, a table of contents and signature
     blocks, attachments, template constructs and references; and the documents that differ are few and are the
-    stress documents that ask for what Word draws differently (letters past 26, labels that need the section)."""
+    stress document that asks for what Word draws differently (letters past 26)."""
     cases = [case for group in shown_corpus().values() for case in group]
     assert len(cases) >= 3 * 30
     assert sum(case.name.startswith(("examples/", "fixtures/")) for case in cases) >= 3 * 18
@@ -324,11 +325,7 @@ def test_the_corpus_is_not_vacuous_and_every_gap_is_one_the_plan_reports() -> No
     assert any(case.tree.is_template for case in cases)
     assert sum(isinstance(i, CrossRef) for case in cases for i in iter_tree_inlines(case.tree)) > 100
     different = [case for case in cases if not check(case)]
-    assert {case.name for case in different} <= {f"stress/{name}" for name in (
-        "letters", "qualified", "paths", "ordered paths", "deep")}, [(c.style, c.name) for c in different]
-    assert different, "the gaps the plan reports are not reached"
-    assert all(case.name.startswith("stress/") for case in different)
-    assert all(case.style != "default" or case.name == "stress/letters" for case in different)
+    assert {case.name for case in different} == {"stress/letters"}, [(c.style, c.name) for c in different]
 
 
 @pytest.mark.libreoffice
@@ -340,7 +337,7 @@ def test_the_comparison_catches_a_wrong_number_a_missing_line_and_a_wrong_page_o
     text = case.shown.text
     assert "\n2. Services" in text
     for broken in (text.replace("\n2. Services", "\n3. Services", 1),
-                   text.replace("Business Day means", "", 1),
+                   text.replace('"Business Day" means', "", 1),
                    re.sub(r"\t(\d+)\n", lambda m: f"\t{9 - int(m[1])}\n", text, count=2)):
         assert broken != text
         mutated = Shown(case.name, case.style, case.tree, case.written, case.rules, case.data, Exported(

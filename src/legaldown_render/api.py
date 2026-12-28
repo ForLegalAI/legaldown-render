@@ -19,17 +19,34 @@ from pathlib import Path, PurePath
 from typing import Any
 
 import yaml
-from legaldown import AssemblyError, Diagnostic, Document, LoadFile, ValidationResult, parse, parse_template, validate
+from legaldown import (
+    Diagnostic,
+    Document,
+    FrontmatterError,
+    LoadFile,
+    ValidationResult,
+    parse,
+    parse_template,
+    validate,
+)
 
-from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes, shown, undecided
+from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes
 from .build import build_tree, normalize_source
-from .diagnostics import by_line, key_line, repeats
+from .diagnostics import by_line, key_line, located, record, repeats
 from .errors import DocumentError, OptionsError, RenderRefused, StyleError
-from .resolve import Formatter, parse_locale, resolve_tree
+from .resolve import Formatter, parse_locale, resolve_tree, same_language
 from .resolve.docx_plan import plan_docx
 from .style import Style, load_style
 from .style.docx import DocxSettings, docx_settings
-from .tree import RenderTree, assert_resolved
+from .tree import (
+    Image,
+    RenderTree,
+    assert_resolved,
+    image_text,
+    iter_located_attachment_inlines,
+    iter_located_body_inlines,
+)
+from .urls import printable
 from .writers import FORMATS, DocxWriter, HtmlWriter, TextWriter
 
 
@@ -49,17 +66,20 @@ class RenderOptions:
     #: Refuse to render (raise RenderRefused) when the document has errors,
     #: instead of rendering them as visible failure markers.
     strict: bool = False
-    #: The final check (§15.9): the document is meant for signature, so a
+    #: The final check (§16.12): the document is meant for signature, so a
     #: remaining blank (``placeholder-unfilled``) or template construct
-    #: (``template-construct-present``) is an Error. With ``strict``, such a
-    #: document is refused.
+    #: (``template-construct-present``) is an Error, and so is a file that is
+    #: not read and may hold one. A document with any Error is then refused
+    #: (:class:`RenderRefused`), with or without ``strict``.
     final: bool = False
-    #: An answers set (§15.7.1): question id to answer, as YAML or JSON
+    #: An answers set (§T7.1): question id to answer, as YAML or JSON
     #: would load it. It is used as given, not coerced (``Template.coerce``):
-    #: the answers must already have the §15.7.1 shapes, e.g. a money amount
-    #: is a string in §10.3 format such as ``"5000.00"``, not a number.
+    #: the answers must already have the §T7.1 shapes, e.g. a money amount
+    #: is a string in §10.3 format such as ``"5000.00 EUR"``, not a number.
     #: With answers, a template is assembled first and the assembled document
-    #: is rendered (§15.8); without, a template renders as its template view.
+    #: is rendered (§T8); without, a template renders as its template view.
+    #: A template with a file that is not read (an ``{{include:}}``, a linked
+    #: translation, a LegalDown attachment without ``resolve``) is refused.
     answers: Mapping[str, Any] | None = None
     #: HTML only: a complete page (True) or just the ``<article>`` (False).
     standalone: bool = True
@@ -70,11 +90,11 @@ class RenderOptions:
     #: or ``\``). ``render_file`` and the command line set it from the path
     #: they read; for text given to :func:`render` it is empty unless set.
     #: With ``answers``, the lines of the diagnostics are those of the
-    #: assembled document (§15.8), not of the template file.
+    #: assembled document (§T8), not of the template file.
     filename: str = ""
     #: The document root (§2.3): a boundary directory that no file reference of
     #: the document (an ``{{include:}}``, ``attachments[].file``,
-    #: ``amends.file``, ``supersedes.file``, a ``translations`` value, an image)
+    #: ``amends.file``, a ``translations`` value, an image)
     #: may leave. A path that does is reported as ``path-outside-root``, an
     #: Error, and never used. None (the default) configures no root, as §2.3
     #: defines none: ``../`` is then valid, only a path that is not relative is
@@ -114,9 +134,10 @@ class RenderOptions:
     #: disk). It is asked only for the files the document declares in
     #: ``attachments`` that are LegalDown files within the document's own
     #: directory (never ``../x.lgd``), each once; what it raises is not caught.
-    #: None (the default) reads nothing: an attachment is then a placeholder with
-    #: its title. Any other attachment (a PDF, say) always is, and an
-    #: ``{{include:}}`` is not processed either way.
+    #: None (the default) reads nothing: a LegalDown attachment is then its title
+    #: with a marker below it, as an ``{{include:}}`` is a marker either way, and
+    #: the Warning ``content-not-rendered`` says so (§17.2). Any other attachment
+    #: (a PDF, say) is a slip sheet.
     resolve: LoadFile | None = None
 
 
@@ -127,7 +148,7 @@ class RenderResult:
     #: The rendered text: HTML or plain text. Empty for ``docx``, which is bytes
     #: (:attr:`binary`), not text.
     output: str
-    #: Core (validator) and Rendering diagnostics, each with its stable rule id.
+    #: The validator's diagnostics and the renderer's, each with its stable rule id.
     diagnostics: list[Diagnostic]
     format: str
     #: The resolved tree, for tools that want more than the output text.
@@ -155,8 +176,8 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     style or setting, :class:`OptionsError` for an unknown output format, an
     unusable ``html_id_prefix`` (for HTML), an ``untrusted`` render without a ``document_root``, or a
     document outside its document root, :class:`DocumentError` for a document that cannot be
-    read, and :class:`RenderRefused` in strict mode when the document has
-    errors, or when a template cannot be assembled with ``answers``.
+    read, and :class:`RenderRefused` when the document has
+    errors and ``strict`` or ``final`` is set, or when a template cannot be assembled with ``answers``.
     """
     if options is None:
         options = RenderOptions(**settings)
@@ -188,22 +209,16 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     if options.answers is not None:
         source, assembled, resolve = _assemble(source, options.answers, options.filename, resolve)
     document = _parse(source, options.filename)
-    reader = AnnexReader(resolve, document) if resolve is not None else None
+    reader = AnnexReader(resolve, document)
     result = validate(document, final=options.final, resolve=reader)
-    if reader is None:
-        annexes = Annexes()
-        diagnostics = assembled + list(result.diagnostics)
-    else:
-        annexes = read_annexes(document, result, reader)
-        diagnostics = assembled + reader.own(result.diagnostics) + annexes.diagnostics
-        if options.answers is not None and (left := undecided(document, annexes, reader)):
-            raise RenderRefused([*diagnostics, *left], "Assembly refused: an attachment holds conditions that the answers "
-                                                       "do not decide.")
-    if options.strict and any(d.level == "error" for d in diagnostics):
-        raise RenderRefused(diagnostics)
+    annexes = read_annexes(document, result, reader)
+    diagnostics = assembled + list(result.diagnostics) + annexes.diagnostics
+    _refuse(diagnostics, options)
 
     tree, extra = _resolve(document, result, style, base, options.untrusted, annexes)
     assert_resolved(tree)
+    if options.format != "html":
+        extra = [*extra, *_images_not_shown(tree, document.filename)]
     plan = None
     if isinstance(writer, DocxWriter):
         # What Word will draw differently from the other formats (docs/decisions/0008) is the planner's to report; its
@@ -215,8 +230,7 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     # name (the same rule, level and message), wherever they are, are not repeated;
     # the rest follow in the order of their lines.
     diagnostics += [d for d in by_line(extra, annexes.paths) if not repeats(d, diagnostics)]
-    if options.strict and any(d.level == "error" for d in diagnostics):
-        raise RenderRefused(diagnostics)
+    _refuse(diagnostics, options)
 
     if plan is not None:
         written: str | bytes = writer.write(tree, plan)
@@ -225,6 +239,18 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     if isinstance(written, bytes):
         return RenderResult("", diagnostics, options.format, tree, style, binary=written)
     return RenderResult(written, diagnostics, options.format, tree, style)
+
+
+def _images_not_shown(tree: RenderTree, file: str) -> list[Diagnostic]:
+    """The images without alt text, for whose content a marker stands in a format that shows no image (§8.7, §17.2)."""
+    found: list[Diagnostic] = []
+    for inline, line in (*iter_located_body_inlines(tree), *iter_located_attachment_inlines(tree)):
+        if isinstance(inline, Image) and image_text(inline) != inline.children:
+            record(Diagnostic(rule="content-not-rendered", level="warning",
+                              message=f"the image '{printable(inline.src)}' is not shown in this format and has no alt "
+                                      "text; a marker stands in its place",
+                              **located(line, file)), found)
+    return found
 
 
 def render_file(path: str | Path, options: RenderOptions | None = None, /, **settings: Any) -> RenderResult:
@@ -275,45 +301,50 @@ def _document_base(options: RenderOptions) -> str | None:
     return "/".join(parts) or "."
 
 
+def _refuse(diagnostics: list[Diagnostic], options: RenderOptions) -> None:
+    """Raise RenderRefused for a document with an Error under ``strict``, or under ``final``, where no such document may
+    be rendered (§16.12)."""
+    errors = sum(1 for d in diagnostics if d.level == "error")
+    if errors and options.final:
+        raise RenderRefused(diagnostics, f"Rendering refused under the final check: the document has {errors} error(s) "
+                                         "(§16.12).")
+    if errors and options.strict:
+        raise RenderRefused(diagnostics)
+
+
 def _assemble(source: str, answers: Mapping[str, Any], filename: str,
               resolve: LoadFile | None) -> tuple[str, list[Diagnostic], LoadFile | None]:
-    """*source* assembled with *answers* (§15.7), the assembly's
+    """*source* assembled with *answers* (§T7), the assembly's
     Warnings (such as ``answer-unknown``), and a reader of its attachment files
-    as assembled, when *resolve* reads them. Raises RenderRefused when it
-    cannot be assembled: the template has Errors, for which §15.7.2 defines
+    as assembled. Raises RenderRefused when it
+    cannot be assembled: the template has Errors, for which §T7.2 defines
     no output, or the answers do (``answer-invalid``, ``answer-missing``),
-    or the template needs files the renderer does not read (includes,
-    translations, and LegalDown attachments without *resolve*; §17.6)."""
-    template = _parse(source, filename)
-    reader = AnnexReader(resolve, template) if resolve is not None else None
-    checked = validate(template, resolve=reader).diagnostics
-    findings = _named(checked if reader is None else AnnexReader.own(checked), filename)
-    if reader is not None and reader.excess:
-        # Refused as such: the assembler would only find the file missing. All the template's attachments count, since
-        # all of them are validated, whichever the answers keep.
-        over = [Diagnostic(rule="render-not-processed", level="error", message=excess(shown(attachment, path)),
-                           file=filename, line=key_line(template, "attachments", index, "file"))
-                for index, attachment in enumerate(template.metadata.attachments)
-                if (path := annex_path(attachment.file)) in reader.excess]
-        raise RenderRefused([*over, *findings], "Assembly refused: the template's attachments hold too much text.")
-    errors = sum(1 for d in findings if d.level == "error")
-    if errors:
-        raise RenderRefused(findings, f"Assembly refused: the template has {errors} error(s), "
-                                      "and only a template without errors can be assembled (§15.7.2).")
+    or the template needs files that are not read (includes,
+    translations, and LegalDown attachments without *resolve*; §T8)."""
+    reader = AnnexReader(resolve, _parse(source, filename))
     try:
-        # A template that needs a file that is not read is refused (§17.6).
-        result = parse_template(source, resolve=reader).form(answers).assemble()
-    except AssemblyError as error:
-        raise DocumentError(f"The template cannot be assembled: {error}") from error
+        template = parse_template(source, resolve=reader)
+    except (FrontmatterError, ValueError, yaml.YAMLError) as error:
+        raise DocumentError(f"The document cannot be read: {error}") from error
+    problems = _named(template.problems, filename)
+    if problems:
+        # The assembler says only that a file past the limits is not read. All the template's attachments count, since
+        # all of them are validated, whichever the answers keep.
+        over = [Diagnostic(rule="render-attachment-limit", level="error", message=excess(attachment.id, path),
+                           file=filename, line=key_line(reader.document, "attachments", index, "file"))
+                for index, attachment in enumerate(reader.document.metadata.attachments)
+                if (path := annex_path(attachment.file)) in reader.excess]
+        raise RenderRefused([*over, *problems], f"Assembly refused: the template has {len(problems)} error(s), and only a "
+                                                "template without errors, all of whose files are read, can be assembled "
+                                                "(§T7.2).")
+    result = template.form(answers).assemble()
     diagnostics = _named(result.diagnostics, filename)
     if not result.ok:
         errors = [d for d in diagnostics if d.level == "error"]
         raise RenderRefused(diagnostics, f"Assembly refused: {len(errors)} error(s) in the answers or "
-                                         "the template (§15.7).")
+                                         "the template (§T7).")
     # The source was normalized, and assembly keeps its line breaks.
-    if reader is None:
-        return result.output, diagnostics, None
-    # Only these: the text the template's own files hold is not assembled.
+    # Only the files as assembled: the text the template's own files hold is not.
     return result.output, diagnostics, {annex_path(path): text for path, text in result.files.items()}.get
 
 
@@ -335,29 +366,32 @@ def _resolve(document: Document, result: ValidationResult, style: Style,
              base: str | None, untrusted: bool, annexes: Annexes) -> tuple[RenderTree, list[Diagnostic]]:
     diagnostics: list[Diagnostic] = []
     # Raw HTML is never emitted; the validator reports it (raw-html, §8.7).
-    tree = build_tree(document, result, annexes.body_identifiers)
+    tree = build_tree(document, result)
     locale = parse_locale(style.locale) if style.locale else None
     if style.locale and locale is None:
         shown = "" if untrusted else f" '{style.locale}'"
         raise StyleError("setting", [f"locale:{shown} is not a known locale (e.g. en-US, cs-CZ)"])
+    language = document.metadata.language
+    if locale is not None and language and not same_language(locale, language):
+        # The locale chooses a format within the document's language, never another language (§10.1).
+        diagnostics.append(_locale_finding(
+            document, f"The locale '{locale.language}' is of another language than the document, '{printable(language)}': "
+                      "it is not used, and values are formatted for the document's language."))
+        locale = None
     if locale is None:
-        # No locale set: the document's language is the hint (§10.1).
-        locale = parse_locale(tree.language)
+        locale = parse_locale(tree.language)  # English for a document that declares none, as for its labels
         if locale is None:
-            diagnostics.append(Diagnostic(
-                rule="render-locale-fallback",
-                level="info",
-                message=f"No formatting locale is set and the document language '{tree.language}' is not a "
-                        f"known locale; values are formatted for 'en'. Set one with --locale or the style's "
-                        f"'locale'.",
-                # Document-level: at the frontmatter's `language` key.
-                line=key_line(document, "language"),
-                file=document.filename,
-            ))
-            locale = parse_locale("en")
-    assert locale is not None
+            diagnostics.append(_locale_finding(
+                document, f"There are no formats for the document's language, '{printable(language)}': dates, amounts and "
+                          "durations are written as in the source."))
     resolved, found = resolve_tree(tree, document, result, style, Formatter(locale, style.values), base, annexes)
     return resolved, diagnostics + found
+
+
+def _locale_finding(document: Document, message: str) -> Diagnostic:
+    """What is said of the formats of a document, at its ``language``."""
+    return Diagnostic(rule="render-locale-fallback", level="warning", message=message,
+                      line=key_line(document, "language"), file=document.filename)
 
 
 def _writer(options: RenderOptions, style: Style, docx: DocxSettings | None) -> HtmlWriter | TextWriter | DocxWriter:

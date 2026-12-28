@@ -1,7 +1,6 @@
 ---
-legaldown: "0.2"
+legaldown: "0.3"
 title: "Consulting Agreement with {{placeholder: client-name}}"
-document_type: contract
 questions:
   client-name:
     type: text
@@ -18,19 +17,15 @@ questions:
     choices:
       courts: State courts
       arbitration: Arbitration
-sides:
-  - name: consultants
-    label: Consultant
-    parties:
-      - name: acme
-        type: legal_entity
-        legal_name: Acme Corporation
-  - name: clients
-    label: Client
-    parties:
-      - name: client
-        type: legal_entity
-        legal_name: "{{placeholder: client-name}}"
+parties:
+  - id: acme
+    side: Consultant
+    type: legal_entity
+    legal_name: Acme Corporation
+  - id: client
+    side: Client
+    type: legal_entity
+    legal_name: "{{placeholder: client-name}}"
 language: en
 ---
 

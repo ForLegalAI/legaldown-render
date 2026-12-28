@@ -13,7 +13,7 @@ renderer's designation of the target covered by ``REF`` fields and the delimiter
 each field's cached result; :mod:`.docx_cover`) and the entries of the table of contents (``toc``,
 ``UnitPlan.toc_bookmark``), with the diagnostics for what Word will not show as the renderer does.
 A label that needs the section's number is numbered on the heading abstractNum's level after the section's, and a list
-nested in such an item on its reserved levels (§13.2); a later alternative that shares a number (§15.8) is a ``numId 0``
+nested in such an item on its reserved levels (§13.2); a later alternative that shares a number (§T8) is a ``numId 0``
 paragraph whose number is a field of the unit that holds it (``UnitPlan.alt``); a unit Word would count off the
 resolver's is restarted at a fixed value (``UnitPlan.ind`` is set for the units that carry an indent of their own).
 :func:`docx_style_errors` is the part that runs on every DOCX render, before it (ADR 0006).
@@ -25,7 +25,7 @@ mappings are plain dicts built once in document order and never changed afterwar
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal, NamedTuple
 
@@ -34,7 +34,6 @@ from legaldown import Diagnostic
 from ..diagnostics import FileLine, by_line, located
 from ..style.model import LevelFormat, Style
 from ..tree import (
-    AttachmentPart,
     Blank,
     Choice,
     Code,
@@ -61,13 +60,13 @@ from ..tree import (
     Value,
     all_sections,
     has_visible_content,
-    iter_inlines,
+    image_text,
     iter_located_attachment_inlines,
     iter_located_body_inlines,
     iter_tree_inlines,
     plain_text,
 )
-from ..urls import displayed_url, is_link_target, printable
+from ..urls import displayed_url, printable
 from .docx_bookmarks import ATTACHMENTS_HEADING, BookmarkNames
 from .docx_cover import DELIMITERS, Field, Shown, TextSwitch, Title, atoms, cover, suppressed, text_of, uncovered
 from .docx_numbering import (
@@ -172,9 +171,10 @@ Segment = Literal_ | FieldSeg
 
 @dataclass(frozen=True, slots=True)
 class AltNumber:
-    """The number of a later alternative that shares a number (§15.8): its paragraph has ``numId 0`` and starts
-    with these segments (the label as a cover of the holder's number: ``REF holder \\n \\h`` and the stripped
-    period), then a tab or space. Its indent is :attr:`UnitPlan.ind`."""
+    """The number of a paragraph that Word does not count: it has ``numId 0`` and starts
+    with these segments, then a tab or space. For a later alternative that shares a number (§T8) they are the label
+    as a cover of the holder's number (``REF holder \\n \\h`` and the stripped period); for an ordered item of a quote,
+    the number as written. Its indent is :attr:`UnitPlan.ind`."""
 
     segments: tuple[Segment, ...]
     suff: Literal["tab", "space"]
@@ -203,10 +203,12 @@ class UnitPlan:
     count: int | None
     #: Why the unit is not on the plain path: ``resync`` (restarted at a fixed value), ``alternative`` (``numId`` 0),
     #: ``reserved-level`` (a list nested in an item on the heading list, on one of its reserved levels),
-    #: ``restart-family`` / ``restart-section`` / ``restart-alternative`` / ``restart-depth`` (a nested list in a list of
-    #: another kind, in an item whose number carries the section, in an alternative, past Word's nine levels: a num of
-    #: its own that restarts by a fixed setting), ``label-fallback`` (the label is written without a number Word cannot
-    #: show there), ``clamped`` (nested past :data:`MAX_DEPTH`, in any family), ``skipped-level``.
+    #: ``restart-family`` / ``restart-section`` / ``restart-alternative`` / ``restart-sibling`` / ``restart-depth`` (a
+    #: nested list in a list of another kind, in an item whose number carries the section, in an alternative, after
+    #: another list of the same item, past Word's nine levels: a num of its own that restarts by a fixed setting),
+    #: ``label-fallback`` (the label is written without a number Word cannot show there), ``written`` (an ordered item
+    #: of a quote, whose number is text, §8.4), ``clamped`` (nested past :data:`MAX_DEPTH`, in any family),
+    #: ``skipped-level``.
     cause: tuple[str, ...]
     #: Names to wrap around the paragraph's title/first paragraph content: the bookmark of the unit's anchor when it
     #: has one, else a hidden one when a reference field points at it, else none.
@@ -216,9 +218,6 @@ class UnitPlan:
     #: True: *bookmarks* are points at the start of the paragraph, not around its text (no field returns that
     #: text, and a field must never stand inside the bookmark it points at).
     collapsed: bool = False
-    #: Targets of the ``{{ref:}}`` in this heading's title that are written as their text, not as fields, because
-    #: their fields would lead back into the title (see :meth:`_Planner.cyclic_titles`).
-    literal_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +231,7 @@ class RefPlan:
     #: No cover exists, so the reference is the renderer's text with no field: right when the file is opened, but
     #: fixed (an edit in Word does not change it). The plan reports each (``render-docx-reference``).
     fixed: bool = False
-    #: The text of the counters of heading levels the document skips (a Core error, ``heading-skip``, §4.1) that the cover
+    #: The text of the counters of heading levels the document skips (an Error, ``heading-skip``, §4.1) that the cover
     #: writes as literal text, since no unit holds those counters and so no field returns them; the rest is fields.
     #: Empty when the cover has none. Reported like a fixed reference (``render-docx-reference``).
     ghost: str = ""
@@ -296,8 +295,7 @@ def docx_style_errors(style: Style) -> list[str]:
     templates: list[tuple[str, LevelFormat]] = []
     if formats.headings:
         templates += [(f"numbering.levels[{i}]", f) for i, f in enumerate(style.numbering.levels[:5])]
-    if formats.enumerated:
-        templates += [(f"enumeration.levels[{i}]", f) for i, f in enumerate(style.enumeration.levels)]
+    templates += [(f"enumeration.levels[{i}]", f) for i, f in enumerate(style.enumeration.levels)]
     if formats.paragraphs is not None:
         templates.append(("paragraphs.format", formats.paragraphs))
     for path, level in templates:
@@ -309,6 +307,10 @@ def docx_style_errors(style: Style) -> list[str]:
         return problems
     unwritable: list[tuple[str, int]] = []
     definitions = _definitions(formats, unwritable)
+    for offset in (*([-1] if formats.qualified is not None else []), 0,
+                   *(range(1, 5) if formats.scheme == "mixed" else ())):
+        for kind, levels in _enumerated(formats, offset, unwritable).items():
+            definitions[f"{kind}:{offset}"] = levels
     first_level: dict[str, int] = {}
     for kind, level in unwritable:
         first_level.setdefault(kind, level)
@@ -318,7 +320,7 @@ def docx_style_errors(style: Style) -> list[str]:
     for kind, levels in definitions.items():
         for level in levels:
             if len(level.lvl_text) > MAX_LVL_TEXT:
-                problems.append(f"{_SETTING.get(kind.split('+')[0], kind)}: the numbering level {level.ilvl + 1} is longer than "
+                problems.append(f"{_SETTING.get(re.split('[+:]', kind)[0], kind)}: the numbering level {level.ilvl + 1} is longer than "
                                 f"{MAX_LVL_TEXT} characters in Word (DOCX): shorten its label or the refs it shows")
     return problems
 
@@ -377,24 +379,51 @@ def _neutral(ilvl: int) -> LevelDef:
     return LevelDef(ilvl, "decimal", f"%{ilvl + 1}", left=_STEP * (ilvl + 1), hanging=_STEP)
 
 
-def _own(formats: NumberingFormats, ilvl: int, depth: int, textual: bool, unwritable: list[tuple[str, int]] | None,
-         max_left: int | None = None) -> LevelDef:
-    """Level *ilvl* of an enumerated list nested *depth* levels deep, with its own counter alone (a ``{path}`` shows
-    its own ``ref`` and nothing of the units it is nested in): the levels of the detached list and of the lists that go
-    on past Word's nine levels, where no unit of the list holds the levels above."""
+def _sequence(formats: NumberingFormats, offset: int) -> tuple[LevelFormat, ...]:
+    """The formats of the lists nested in one another whose outermost takes the level *offset* of the enumeration (§13.2):
+    -1 is the section-qualified one, before the first of ``formats.enumerated``, which begin again after the last."""
     levels = formats.enumerated
-    here = levels[depth % len(levels)]
-    return _level(ilvl, NUM_FMT[here.counter],
-                  level_text(here.label, [""] * ilvl + [here.ref], ilvl, section=(), textual=textual),
-                  unwritable=unwritable, kind="enumerated", depth=depth, max_left=max_left)
+    return tuple(formats.qualified if at < 0 and formats.qualified is not None else levels[at % len(levels)]
+                 for at in range(offset, offset + MAX_DEPTH))
+
+
+def _enumerated(formats: NumberingFormats, offset: int, unwritable: list[tuple[str, int]] | None = None,
+                max_left: int | None = None) -> dict[str, list[LevelDef]]:
+    """The abstractNums of the enumerated lists whose outermost takes the level *offset* (:func:`_sequence`), by kind."""
+    sequence = _sequence(formats, offset)
+    refs = [f.ref for f in sequence]
+
+    def own(depth: int) -> LevelDef:
+        """The level of a list nested *depth* levels deep with its own counter alone (a ``{path}`` shows
+        its own ``ref`` and nothing of the units it is nested in): the levels of the detached list and of the lists that
+        go on past Word's nine levels, where no unit of the list holds the levels above."""
+        here, ilvl = sequence[depth], depth % _LEVELS
+        return _level(ilvl, NUM_FMT[here.counter], level_text(here.label, [""] * ilvl + [here.ref], ilvl, section=()),
+                      unwritable=unwritable, kind="enumerated", depth=depth, max_left=max_left)
+
+    out = {"enumerated": [
+        _level(d, NUM_FMT[sequence[d].counter], level_text(sequence[d].label, refs, d, section=()),
+               unwritable=unwritable, kind="enumerated", max_left=max_left) for d in range(_LEVELS)]}
+    # The same levels with nothing but their own counter: where a list is
+    # nested in a unit that is not on the enumerated list, Word has no counter of the enclosing units to show.
+    out["detached"] = [own(d) for d in range(_LEVELS)]
+    for k in range(1, MAX_DEPTH // _LEVELS):
+        out[f"enumerated+{k}"] = [own(_LEVELS * k + d) for d in range(_LEVELS)]
+    return out
+
+
+def _paragraphs(fmt: LevelFormat, unwritable: list[tuple[str, int]] | None = None) -> list[LevelDef]:
+    """The abstractNum of numbered paragraphs in *fmt*."""
+    return [_level(0, NUM_FMT[fmt.counter], level_text(fmt.label, [fmt.ref], 0, section=()),
+                   unwritable=unwritable, kind="paragraphs"), *(_neutral(k) for k in range(1, _LEVELS))]
 
 
 def _definitions(formats: NumberingFormats, unwritable: list[tuple[str, int]] | None = None,
                  max_left: int | None = None) -> dict[str, list[LevelDef]]:
-    """The nine levels of every abstractNum *formats* needs, by kind. A label that needs a number of the section
+    """The nine levels of every abstractNum *formats* needs besides those of :func:`_enumerated`, by kind. A label that
+    needs a number of the section
     (``{section}``, or ``{path}`` of an item or paragraph in one) is written without it, as for a preamble item:
     Word shows only counters of the list itself in a level."""
-    textual = formats.scheme == "none"
     out: dict[str, list[LevelDef]] = {}
     if formats.headings:
         refs = [f.ref for f in formats.headings]
@@ -403,33 +432,15 @@ def _definitions(formats: NumberingFormats, unwritable: list[tuple[str, int]] | 
                          widths=fmts, unwritable=unwritable, kind="headings")
                   for k, f in enumerate(formats.headings)]
         out["headings"] = [*levels, *(_neutral(k) for k in range(5, 9))]
-    if formats.enumerated:
-        size = len(formats.enumerated)
-        refs = [formats.enumerated[j % size].ref for j in range(9)]
-        out["enumerated"] = [
-            _level(d, NUM_FMT[formats.enumerated[d % size].counter],
-                   level_text(formats.enumerated[d % size].label, refs, d, section=(), textual=textual),
-                   unwritable=unwritable, kind="enumerated", max_left=max_left)
-            for d in range(9)]
-        # The same levels with nothing but their own counter (a ``{path}`` shows its own ``ref`` alone): where a list is
-        # nested in a unit that is not on the enumerated list, Word has no counter of the enclosing units to show.
-        out["detached"] = [_own(formats, d, d, textual, unwritable, max_left) for d in range(_LEVELS)]
-        for k in range(1, MAX_DEPTH // _LEVELS):
-            out[f"enumerated+{k}"] = [_own(formats, d, _LEVELS * k + d, textual, unwritable, max_left)
-                                      for d in range(_LEVELS)]
     if formats.renumber is not None:
         f = formats.renumber
         for k in range(MAX_DEPTH // _LEVELS):
             out["renumber" if k == 0 else f"renumber+{k}"] = [
-                _level(d, NUM_FMT[f.counter], level_text(f.label, [f.ref] * 9, d, section=(), textual=textual),
+                _level(d, NUM_FMT[f.counter], level_text(f.label, [f.ref] * 9, d, section=()),
                        unwritable=unwritable, kind="renumber", depth=_LEVELS * k + d, max_left=max_left)
                 for d in range(_LEVELS)]
     if formats.paragraphs is not None:
-        f = formats.paragraphs
-        out["paragraphs"] = [
-            _level(0, NUM_FMT[f.counter], level_text(f.label, [f.ref], 0, section=(), textual=textual),
-                   unwritable=unwritable, kind="paragraphs"),
-            *(_neutral(k) for k in range(1, 9))]
+        out["paragraphs"] = _paragraphs(formats.paragraphs, unwritable)
     limit = max_left or max_indent(DEFAULT_TEXT_WIDTH)
     for k in range(MAX_DEPTH // _LEVELS):
         out["bullet" if k == 0 else f"bullet+{k}"] = [
@@ -449,16 +460,13 @@ def _reads(level: LevelDef, levels: Sequence[LevelDef]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _shown(inlines: tuple[Inline, ...], ref_text: Callable[[CrossRef], str] | None = None) -> str:
+def _shown(inlines: tuple[Inline, ...]) -> str:
     """What the runs of *inlines* show in the document (``writers/docx/runs.py``): the text of each, a hard break as a
     line break, a blank with its prompt. A heading's bookmark returns this, which is not always the heading's
-    designation (white space is collapsed in that). A cross-reference shows what *ref_text* says its fields give (its
-    own text by default)."""
+    designation (white space is collapsed in that)."""
     out: list[str] = []
     for inline in inlines:
         match inline:
-            case CrossRef() if ref_text is not None:
-                out.append(ref_text(inline))
             case Text(text=text) | Code(text=text) | CrossRef(text=text) | TermRef(text=text) | Value(text=text) \
                     | FailureMarker(text=text):
                 out.append(text)
@@ -470,83 +478,13 @@ def _shown(inlines: tuple[Inline, ...], ref_text: Callable[[CrossRef], str] | No
                 out.append(text + (f" ({prompt})" if prompt else ""))
             case Choice(options=options, separator=separator):
                 out.append("[" + separator.join(options) + "]")
-            case Image(children=children):
-                out.append(plain_text(children))
+            case Image():
+                out.append(plain_text(image_text(inline)))
             case Link(href=href, children=children):
-                out.append(_shown(children, ref_text) if has_visible_content(children) else displayed_url(href))
+                out.append(_shown(children) if has_visible_content(children) else displayed_url(href))
             case Emphasis(children=children) | Strong(children=children) | DefinedTerm(children=children):
-                out.append(_shown(children, ref_text))
+                out.append(_shown(children))
     return "".join(out)
-
-
-def _components(successors: Mapping[str, Sequence[str]]) -> tuple[dict[str, int], list[list[str]]]:
-    """The strongly connected components of a directed graph (Tarjan, iterative, so that a chain of any length is
-    fine): the component of each node, and the components in the order they are completed, which is every node's
-    successors first."""
-    index: dict[str, int] = {}
-    low: dict[str, int] = {}
-    on_stack: set[str] = set()
-    stack: list[str] = []
-    component: dict[str, int] = {}
-    order: list[list[str]] = []
-    nodes = list(dict.fromkeys([*successors, *(n for out in successors.values() for n in out)]))
-    for root in nodes:
-        if root in index:
-            continue
-        index[root] = low[root] = len(index)
-        stack.append(root)
-        on_stack.add(root)
-        work = [(root, iter(successors.get(root, ())))]
-        while work:
-            node, following = work[-1]
-            for nxt in following:
-                if nxt not in index:
-                    index[nxt] = low[nxt] = len(index)
-                    stack.append(nxt)
-                    on_stack.add(nxt)
-                    work.append((nxt, iter(successors.get(nxt, ()))))
-                    break
-                if nxt in on_stack:
-                    low[node] = min(low[node], index[nxt])
-            else:
-                work.pop()
-                if work:
-                    parent = work[-1][0]
-                    low[parent] = min(low[parent], low[node])
-                if low[node] == index[node]:
-                    members = []
-                    while True:
-                        member = stack.pop()
-                        on_stack.discard(member)
-                        component[member] = len(order)
-                        members.append(member)
-                        if member == node:
-                            break
-                    order.append(members)
-    return component, order
-
-
-def titles_that_lead_back(tree: RenderTree) -> frozenset[str]:
-    """The anchors of the attachments whose title leads back to itself, through links to attachments in titles and, under
-    the ``none`` scheme, references to headings, which return their text. A field for such a title would stand inside
-    the bookmark it points at (see :meth:`_Planner.cyclic_titles`), so a link to it is written without one. A link to an
-    attachment that shows another text than the title, or stands in a link, is no field and leads nowhere."""
-    titles = [(part.anchor, part.title) for part in tree.attachments if part.anchor]
-    known = {anchor: plain_text(title) for anchor, title in titles}
-    textual = [section for section in all_sections(tree) if section.unit is not None and section.number is None]
-    units = {section.unit for section in textual}
-    follows: dict[str, list[str]] = {}
-    for node, title in (*((f"#{anchor}", title) for anchor, title in titles),
-                        *((section.unit or "", section.title) for section in textual)):
-        linked = {id(inside) for link in iter_inlines(title) if isinstance(link, Link) and is_link_target(link.href)
-                  for inside in iter_inlines(link.children)}
-        follows[node] = [
-            inline.href if isinstance(inline, Value) else inline.section_unit for inline in iter_inlines(title)
-            if (isinstance(inline, Value) and inline.href and known.get(inline.href[1:]) == inline.text
-                and id(inline) not in linked) or (isinstance(inline, CrossRef) and inline.section_unit in units)]
-    component, completed = _components(follows)
-    return frozenset(anchor for anchor in known if len(completed[component[f"#{anchor}"]]) > 1
-                     or f"#{anchor}" in follows[f"#{anchor}"])
 
 
 _Unit = Section | ListItem | Paragraph
@@ -601,8 +539,8 @@ _RESTARTS: dict[str, tuple[tuple[str, ...], str]] = {
     "restart-alternative": (("restart-alternative",), "A list nested in an alternative that shares a number restarts by a "
                             "fixed setting (Restart at 1), not by structure: an item added above it in Word will not "
                             "restart it."),
-    "resync": (("resync",), "A list that Word would continue from another list in the same item restarts by a fixed "
-               "setting (Restart at 1), not by structure."),
+    "restart-sibling": (("restart-sibling",), "A list that Word would continue from another list in the same item restarts "
+                        "by a fixed setting (Restart at 1), not by structure."),
     "restart-depth": (("restart-depth",), "A list nested past Word's nine levels goes on in a list of its own, which "
                       "restarts by a fixed setting (Restart at 1), not by structure: an item added above it in Word will "
                       "not restart it."),
@@ -671,14 +609,16 @@ class _Planner:
         self.parent: dict[str, str | None] = {}
         self.section_level: dict[str, int] = {}
         self.placed: dict[str, _Placed] = {}
-        self.paragraph_nums: dict[str, _Paragraphs] = {}
+        #: Where the paragraphs of a section go, by section and format, and the num of its section-qualified items, which
+        #: are counted through it. The key is that of the open one (a section's unit, else the part's name).
+        self.paragraph_nums: dict[tuple[str, LevelFormat], _Paragraphs] = {}
+        self.item_nums: dict[str, Num] = {}
+        self.place_key = ""
         #: A later alternative that shares a number -> the unit it repeats and the suffix of its level; and every such
         #: unit (items and paragraphs too) -> the unit that holds its number, for designations and fields.
         self.alts: dict[str, tuple[str, Literal["tab", "space"]]] = {}
         self.canon: dict[str, str] = {}
         self.alternatives: list[_Alternative] = []
-        #: The units on a list of headings that Word would number off the resolver's (reported once).
-        self.collisions: list[tuple[_Unit, str]] = []
         #: Items and paragraphs, and where the text of each on the heading list starts (twips), for its nested items.
         self.item_units: set[str] = set()
         self.text_left: dict[str, int] = {}
@@ -695,13 +635,13 @@ class _Planner:
         self.drifts: list[_Drift] = []
         self.open_drift: dict[tuple[int, int], _Drift] = {}
         self.heading_num: Num | None = None
-        #: Whether the headings planned now are an attachment's, and the number a skipped first level of them has.
+        #: Whether the headings planned now are an attachment's.
         self.in_annex = False
-        self.first = 1
         self.bullet_nums: dict[str, Num] = {}
         self.depth_reported = False
         self.definitions = _definitions(self.formats, max_left=self.max_left)
-        self.by_kind: dict[str, _Abstract] = {}
+        self.by_kind: dict[tuple[str, object], _Abstract] = {}
+        self.enumerated: dict[int, dict[str, list[LevelDef]]] = {}
         #: Every unit's node, in document order; what Word numbers each as (:class:`Step`); and its designation as
         #: the resolver wrote it, as tokens (§13.1-§13.3), each counter with the unit that holds it.
         self.nodes: dict[str, _Unit] = {}
@@ -716,14 +656,26 @@ class _Planner:
 
     # -- registry -------------------------------------------------------------------
 
-    def abstract(self, kind: str) -> _Abstract:
-        """The abstractNum of *kind*, made on first use (so ids follow the order of use). Only headings can skip a
+    def abstract(self, kind: str, of: object = None) -> _Abstract:
+        """The abstractNum of *kind*, made on first use (so ids follow the order of use); *of* which level of the
+        enumeration the outermost list takes (:func:`_enumerated`), or which format the paragraphs have. Only headings
+        can skip a
         level (the renderer counts it as 1, as LibreOffice does); in any other list a level that nothing numbers
         is read as Word reads it, 0, so that a label that needs it is reported."""
-        found = self.by_kind.get(kind)
+        found = self.by_kind.get((kind, of))
         if found is None:
-            found = self.by_kind[kind] = self.new_abstract(kind, self.definitions[kind])
+            found = self.by_kind[kind, of] = self.new_abstract(kind, self.levels(kind, of))
         return found
+
+    def levels(self, kind: str, of: object = None) -> list[LevelDef]:
+        """The nine levels of the abstractNum of *kind* (:meth:`abstract`)."""
+        if isinstance(of, LevelFormat):
+            return _paragraphs(of)
+        if not isinstance(of, int):
+            return self.definitions[kind]
+        if of not in self.enumerated:
+            self.enumerated[of] = _enumerated(self.formats, of, max_left=self.max_left)
+        return self.enumerated[of][kind]
 
     def new_abstract(self, kind: str, levels: Iterable[LevelDef]) -> _Abstract:
         made = _Abstract(len(self.abstracts), kind, list(levels))
@@ -776,7 +728,7 @@ class _Planner:
         """The fields that can stand for parts of *designation*: for each unit that holds a counter of it, ``REF \\n``
         of its bookmark, and ``REF \\n \\t`` where that leaves the counters bare (:func:`.docx_cover.suppressed`); for a
         heading under the ``none`` scheme the bookmarked text. A later alternative takes its number from the unit that
-        holds it and is never a field's target (§15.8)."""
+        holds it and is never a field's target (§T8)."""
         fields: list[Field] = []
         seen: set[str] = set()
         for token in designation:
@@ -847,8 +799,7 @@ class _Planner:
         node = self.nodes.get(found.target)
         if node is None or found.target not in self.units:
             return None
-        numbered = isinstance(node, Section) or node.number is not None
-        designation = self.desig[found.target] if numbered else self.desig.get(found.section or "", [])
+        designation = self.desig[found.target]
         fields = self.fields(designation)
         whole: list[Shown] = []
         parts = self.formats.reference.split("{designation}")
@@ -921,56 +872,6 @@ class _Planner:
                            f"written differently there.{more}")
             self.report("render-docx-reference", "warning", message, first.found.line)
 
-    def cyclic_titles(self, built: dict[str, _Built]) -> tuple[dict[str, tuple[str, ...]], list[str]]:
-        """The cross-references in a heading's title that must be text, by heading unit, and the headings in the
-        order their texts can be worked out (those a title's fields return first). Under the ``none`` scheme a heading
-        is designated by its text, and a field for it (``REF bookmark \\h``) returns what its bookmark holds; a
-        reference in the title that leads back to the heading (directly, or through the titles of other headings)
-        would be a field inside the bookmark it points at, which Word cannot show (a self-reference) and LibreOffice
-        expands without end. Such a reference is written as its text and reported. The headings are the nodes of a
-        graph, an edge for each heading whose text a field in another's title returns; a reference in a title is
-        cyclic exactly when such a field's heading is in the title's own strongly connected component (the heading
-        itself included)."""
-        if not any(not p.number for made in built.values() for p in made.pieces if isinstance(p, Field)):
-            return {}, []  # no field returns the text of a heading: nothing can lead back into one
-        inside: dict[str, list[str]] = {}
-        for section in all_sections(self.tree):
-            if section.unit is not None:
-                targets = [i.target_unit for i in iter_inlines(section.title)
-                           if isinstance(i, CrossRef) and i.target_unit in built]
-                inside[section.unit] = list(dict.fromkeys(t for t in targets if t is not None))
-        owners = {target: tuple(dict.fromkeys(p.owner for p in made.pieces if isinstance(p, Field) and not p.number))
-                  for target, made in built.items()}
-        component, completed = _components({heading: list(dict.fromkeys(o for t in targets for o in owners[t]))
-                                            for heading, targets in inside.items()})
-        found: dict[str, tuple[str, ...]] = {}
-        for heading, targets in inside.items():
-            cyclic = tuple(t for t in targets if any(component[o] == component[heading] for o in owners[t]))
-            if cyclic:
-                found[heading] = cyclic
-        return found, [heading for members in completed for heading in members]
-
-    def heading_texts(self, built: dict[str, _Built], cyclic: Mapping[str, tuple[str, ...]], order: list[str]) -> None:
-        """What a field that returns a heading's text gives, worked out from the runs the heading is written with
-        (§13.3): a reference in the title is the text of the fields it is written as (which return the text of other
-        headings, worked out first), or its own text where it is written as text."""
-        sections = {section.unit: section for section in all_sections(self.tree) if section.unit is not None}
-        for heading in order:
-            section = sections.get(heading)
-            if section is None:
-                continue
-
-            def shown(ref: CrossRef, heading: str = heading) -> str:
-                made = built.get(ref.target_unit or "")
-                if made is None or ref.target_unit in cyclic.get(heading, ()):
-                    return ref.text
-                return "".join((ref.before, *(
-                    piece if isinstance(piece, str) else
-                    text_of(piece.tokens) if piece.number else self.heading_text[piece.owner]
-                    for piece in made.pieces), ref.after))
-
-            self.heading_text[heading] = _shown(section.title, shown)
-
     def references(self, found: Mapping[str, _Reference]) -> dict[str, _Built]:
         built: dict[str, _Built] = {}
         for target, reference in found.items():
@@ -996,13 +897,6 @@ class _Planner:
                     if known.line is None or self.place(line) < self.place(known.line):
                         found[inline.target_unit] = known._replace(line=line)
         built = self.references(found)
-        cyclic, order = self.cyclic_titles(built)
-        if order:
-            # a heading's text is made of the fields in its title: the first pass found which are text and in what
-            # order the texts can be worked out, and the references are made again from them
-            self.heading_texts(built, cyclic, order)
-            self.unreferable = []
-            built = self.references(found)
         self.report_references()
         needed = {piece.owner for made in built.values() for piece in made.pieces if isinstance(piece, Field)}
         needed |= {holder for holder, _ in self.alts.values()}
@@ -1017,15 +911,6 @@ class _Planner:
             self.report("render-docx-reference-word-only", "info",
                         f"The cross-reference '{printable(first)}' leaves out the words of a number with Word's \\t "
                         f"switch, which LibreOffice ignores: there it reads '{printable(lo)}'{more}.", None)
-        for section in all_sections(self.tree):
-            if section.unit in cyclic:
-                where = f"line {section.line}" if section.line is not None else f"section {section.unit}"
-                self.report("render-docx-reference-cycle", "warning",
-                            f"The heading '{printable(plain_text(section.title)[:40])}' ({where}) holds a "
-                            f"cross-reference that leads back to the heading itself, which a field cannot show (the heading's text is what "
-                            f"the reference returns): it is written as text, so it will not follow edits made in Word.",
-                            section.line)
-
         names = BookmarkNames()
         anchors: dict[str, str] = {}
         bookmark: dict[str, str] = {}
@@ -1041,10 +926,8 @@ class _Planner:
                 continue
             bookmark[unit] = name
             units[unit] = replace(units[unit], bookmarks=(name,), collapsed=unit not in enclosing)
-        for unit, targets in cyclic.items():
-            units[unit] = replace(units[unit], literal_refs=targets)
         for unit, (holder, alt_suff) in self.alts.items():
-            # The number of a later alternative is the number of the unit it repeats (§15.8).
+            # The number of a later alternative is the number of the unit it repeats (§T8).
             shared = self.units[holder]
             tail = shared.label[len(shared.word_ref):]
             alt_segments: list[Segment] = [
@@ -1098,25 +981,26 @@ class _Planner:
     def run(self) -> tuple[DocxPlan, list[Diagnostic]]:
         if self.formats.headings:
             self.heading_num = self.new_num(self.abstract("headings"))
-            formats = [f for f in (*self.formats.enumerated[:1], self.formats.paragraphs) if f is not None]
+            formats = [f for f in (self.formats.qualified, self.formats.enumerated[0], self.formats.paragraphs)
+                       if f is not None]
             self.reserve5 = any(section.level == 5 for section in all_sections(self.tree)) and any(
                 shows_section(f.label, [f.ref], 0) for f in formats)
         for block in self.tree.preamble:
             self.block(block, None)
         self.sections(self.tree.sections)
-        for attachment in self.tree.attachments:
+        body = self.heading_num
+        for index, attachment in enumerate(self.tree.attachments):
+            self.place_key = f"attachment {index}"
             for block in attachment.preamble:
                 self.block(block, None)
-            body = self.by_kind.get("headings"), self.heading_num
-            self.start_annex(attachment)
+            self.start_annex(attachment.sections)
             self.sections(attachment.sections)
-            if body[0] is not None:
-                self.by_kind["headings"], self.heading_num = body[0], body[1]
+        if body is not None:
+            self.heading_num = body
         self.report_section_labels()
         self.report_libreoffice_counts()
         for drift in self.drifts:
             self.report_drift(drift)
-        self.report_collisions()
         self.report_alternatives()
         units, anchors, refs, toc = self.finish()
         abstracts = tuple(
@@ -1127,47 +1011,38 @@ class _Planner:
         return (DocxPlan(abstracts, tuple(self.nums), heading_id, units=units, anchors=anchors, refs=refs, toc=toc),
                 by_line(self.diagnostics))
 
-    def start_annex(self, attachment: AttachmentPart) -> None:
-        """Choose the list the headings of *attachment* are on. Where they go on from the body's numbers
-        (``attachments.numbering: continue``) it is the body's, so that they follow an article added in Word. Else it
-        is one of their own, which begins at the attachment's first number: no counter of the body's reaches it, and
+    def start_annex(self, sections: Sequence[Section]) -> None:
+        """Choose the list the headings of an attachment, *sections*, are on: one of their own, which begins at 1
+        (§13.8): no counter of the body's reaches it, and
         what is numbered from a section's number rides it as it does the body's. The headings have styles of their
         own, since the body's would put them among the articles in Word's table of contents; a list level has one
         style, so none of these is linked to a level and each heading carries its numbering itself."""
-        self.in_annex, self.first = True, attachment.start
+        self.in_annex = True
         self.owners.clear()
-        if self.heading_num is None or not attachment.sections:
+        if self.heading_num is None or not sections:
             return
-        if self.tree.sections and attachment.start > 1 and attachment.sections[0].level == 1 \
-                and self.sim.peek(self.heading_num.id, 0) == attachment.start:
-            return
-        levels = [replace(level, p_style=None) for level in self.definitions["headings"]]
-        levels[0] = replace(levels[0], start=attachment.start)
-        self.by_kind["headings"] = self.new_abstract("headings", levels)
-        self.heading_num = self.new_num(self.by_kind["headings"])
+        self.by_kind["headings", None] = self.new_abstract(
+            "headings", [replace(level, p_style=None) for level in self.definitions["headings"]])
+        self.heading_num = self.new_num(self.by_kind["headings", None])
 
     def sections(self, sections: Sequence[Section]) -> None:
         self.alternatives.clear()
         for section in sections:
+            self.place_key = section.unit or ""
             self.section(section)
             for block in section.blocks:
                 self.block(block, section)
 
-    def block(self, block: object, section: Section | None, quoted: bool = False) -> None:
-        """Plan *block*; *quoted*: it stands in a quote or a drafting note (§13.2), whose items are numbered like any
-        other but, being built on the section whatever they are nested in, never ride the heading list."""
+    def block(self, block: object, section: Section | None) -> None:
+        """Plan *block*, which stands in *section* (None before the first heading of the body or of an attachment)."""
         match block:
-            case Paragraph(unit=str()) if section is not None:
+            case Paragraph(unit=str()):
                 self.paragraph(block, section)
-            case Paragraph(unit=str() as unit):
-                # What a reference points at before the first heading of an attachment: a bookmark and no number.
-                self.parent[unit], self.desig[unit] = None, []
-                self.add(block, "paragraph", None, None, explicit=False)
             case List():
-                self.list_(block, section, quoted)
+                self.list_(block, section)
             case Quote(blocks=blocks) | DraftingNote(blocks=blocks):
                 for child in blocks:
-                    self.block(child, section, True)
+                    self.block(child, section)
 
     # -- what a unit gets -----------------------------------------------------------
 
@@ -1253,15 +1128,15 @@ class _Planner:
             message += f"; so will the following {drift.more}"
         self.report("render-docx-number-mismatch", "warning", message + ".", node.line)
 
-    def fallback_label(self, level: LevelFormat, family: str, ilvl: int, kind: str, line: int | None) -> None:
+    def fallback_label(self, level: LevelFormat, levels: Sequence[LevelDef], ilvl: int, kind: str, line: int | None
+                       ) -> None:
         """Report a label that shows the section's number where Word can show only the list's own counters."""
-        levels = self.definitions[family]
         self.report("render-docx-section-label", "warning",
                     f"The label '{printable(level.label)}' of {kind}s in a section shows the section's number, "
                     f"which Word can show only for headings: in Word it reads "
                     f"'{printable(_reads(levels[ilvl], levels))}'.", line)
 
-    def detaches(self, depth: int, parent: str | None, placed: _Placed | None) -> bool:
+    def detaches(self, depth: int, parent: str | None, placed: _Placed | None, offset: int) -> bool:
         """True if a list of the enumerated family at *depth* in *parent* goes on the detached abstractNum: it is nested
         in an item on that abstractNum (its structure restarts it), or the enumerated level it would take names a
         level that no unit of its enclosing chain holds, so that Word could show the counter of nothing, or of what
@@ -1269,9 +1144,9 @@ class _Planner:
         show; here it is met before the list is placed.)"""
         if placed is not None and placed.abstract.kind == "detached":
             return True
-        named = {part for part in split_level_text(self.definitions["enumerated"][depth].lvl_text)
+        named = {part for part in split_level_text(self.levels("enumerated", offset)[depth].lvl_text)
                  if isinstance(part, int) and part != depth}
-        enumerated = self.by_kind.get("enumerated")
+        enumerated = self.by_kind.get(("enumerated", offset))
         held: set[int] = set()
         above = parent
         while above is not None:
@@ -1342,16 +1217,13 @@ class _Planner:
                 message += f" {len(members) - 1} more {'places do' if len(members) > 2 else 'place does'} the same."
             self.report("render-docx-section-label", "warning", message, line)
 
-    def shared_counter(self, message: str, line: int | None) -> None:
-        self.report("render-docx-shared-counter", "warning", message, line)
-
     # -- units ----------------------------------------------------------------------
 
     def section_designation(self, section: Section) -> list[Shown]:
         """The designation of *section* as tokens, written as the resolver writes it (§13.1): the ``ref`` of every part
         of its number after the one before; a part the document skipped is a :class:`Ghost` that no unit holds. Under
         the ``none`` scheme it is the heading's text (§13.3), and empty when that is. A later alternative that shares
-        a number with another holds none of its own: its part is the counter of the unit it repeats (§15.8)."""
+        a number with another holds none of its own: its part is the counter of the unit it repeats (§T8)."""
         assert section.unit is not None
         if self.textual:
             text = section.designation or ""
@@ -1359,14 +1231,14 @@ class _Planner:
         assert section.number is not None
         del self.owners[section.level - 1:]
         while len(self.owners) < section.level - 1:
-            self.owners.append((Ghost(section.unit, len(self.owners)), 1 if self.owners else self.first))
+            self.owners.append((Ghost(section.unit, len(self.owners)), 1))
         self.owners.append((self.canon.get(section.unit, section.unit), section.number))
         designation: list[Shown] = []
         for part, (owner, value) in enumerate(self.owners):
             level = self.formats.headings[min(part, len(self.formats.headings) - 1)]
             designation = extend_tokens(
                 designation, fill_tokens(level.ref, n=[Count(owner, format_counter(value, level.counter))]),
-                textual=False)
+                spaced=False)
         return designation
 
     def section(self, section: Section) -> None:
@@ -1379,13 +1251,13 @@ class _Planner:
             self.desig[unit] = self.section_designation(section)
             self.add(section, "section", None, None, explicit=False)
             return
-        abstract = self.by_kind["headings"]
+        abstract = self.by_kind["headings", None]
         ilvl = section.level - 1
         parent = section.parent_unit
         skipped = (parent is None and section.level > 1) or (
             parent is not None and self.section_level[parent] + 1 < section.level)
         # The sections under a later alternative restart in a num of their own: the alternative counts nothing, so
-        # on the headings' num they would go on from the alternative it repeats (§15.8).
+        # on the headings' num they would go on from the alternative it repeats (§T8).
         while self.alternatives and self.alternatives[-1].level >= section.level:
             self.alternatives.pop()
         num, explicit = self.heading_num, self.in_annex
@@ -1401,30 +1273,35 @@ class _Planner:
             self.alternatives.append(_Alternative(section.level))
         self.desig[unit] = self.section_designation(section)
 
-    def paragraph(self, paragraph: Paragraph, section: Section) -> None:
-        assert paragraph.unit is not None and section.unit is not None
+    def paragraph(self, paragraph: Paragraph, section: Section | None) -> None:
+        assert paragraph.unit is not None
         self.parent[paragraph.unit] = paragraph.parent_unit
-        fmt = self.formats.paragraphs
-        base = self.desig[section.unit]
+        fmt = paragraph.format
+        base = self.desig[section.unit] if section is not None and section.unit is not None else []
         if paragraph.number is None or fmt is None:
             self.desig[paragraph.unit] = base
             self.add(paragraph, "paragraph", None, None, explicit=False)
             return
-        shows = shows_section(fmt.label, [fmt.ref], 0, textual=self.textual)
-        entry = self.paragraph_nums.get(section.unit)
+        shows = section is not None and shows_section(fmt.label, [fmt.ref], 0, textual=self.textual)
+        entry = self.paragraph_nums.get((self.place_key, fmt))
         if entry is None:
-            slot = self.qualified(fmt, section) if shows else None
-            abstract, ilvl = slot or (self.abstract("paragraphs"), 0)
-            entry = self.paragraph_nums[section.unit] = _Paragraphs(
+            slot = self.qualified(fmt, section) if shows and section is not None else None
+            abstract, ilvl = slot or (self.abstract("paragraphs", fmt), 0)
+            entry = self.paragraph_nums[self.place_key, fmt] = _Paragraphs(
                 self.new_num(abstract, ilvl), abstract, ilvl, shows and slot is None)
         cause: tuple[str, ...] = ()
         if entry.fallback:
             cause = ("label-fallback",)
-            self.fallback_label(fmt, "paragraphs", 0, "paragraph", paragraph.line)
+            self.fallback_label(fmt, entry.abstract.levels, 0, "paragraph", paragraph.line)
         self.numbered(paragraph, "paragraph", entry.num, entry.abstract, entry.ilvl, counter=fmt.counter,
-                      group=("paragraphs", section.unit), cause=cause)
+                      group=("paragraphs", self.place_key), cause=cause)
         piece = fill_tokens(fmt.ref, n=[self.counted(paragraph, fmt.counter)], section=base)
-        self.desig[paragraph.unit] = extend_tokens(base, piece, textual=self.textual)
+        self.desig[paragraph.unit] = self.extended(base, piece)
+
+    @staticmethod
+    def extended(designation: Sequence[Shown], piece: Sequence[Shown]) -> list[Shown]:
+        """*designation* followed by *piece*, after a space where it is heading text (§13.3)."""
+        return extend_tokens(designation, piece, spaced=bool(designation) and isinstance(designation[-1], Title))
 
     def counted(self, node: ListItem | Paragraph, counter: str) -> Count:
         """The counter token of *node* in a designation: the unit's own, or, for a later alternative, the one of the
@@ -1442,9 +1319,8 @@ class _Planner:
         *designation*, the unit's designation (§13.1) in the same form."""
         section_des = self.desig[section.unit] if section is not None and section.unit is not None else []
         own = [Count(_SELF, "")]
-        path = extend_tokens(self.desig.get(parent or "", []), fill_tokens(fmt.ref, n=own, section=section_des),
-                             textual=self.textual)
-        return path if designation else fill_tokens(fmt.label, n=own, path=path, section=section_des)
+        path = self.extended(self.desig.get(parent or "", []), fill_tokens(fmt.ref, n=own, section=section_des))
+        return path if designation else fill_tokens(fmt.label, n=own, path=path, section=[] if self.textual else section_des)
 
     def reads_as_designation(self, fmt: LevelFormat, section: Section, parent: str | None) -> bool:
         """True if what Word draws for a unit of *fmt* in *parent*, the label with its trailing periods dropped (what
@@ -1497,7 +1373,7 @@ class _Planner:
         """The heading abstractNum at *ilvl* if the level reads as *definition*: a heading level when it is the same,
         a free level (levels 6-9) when nothing claimed it or it is the same, which defines it. The level after the
         sections' fifth, which only a level-5 section's units can use, is kept for them when the document has one."""
-        abstract = self.by_kind["headings"]
+        abstract = self.by_kind["headings", None]
         current = abstract.levels[ilvl]
         if ilvl <= 4 or ilvl in abstract.claimed:
             same = (current.lvl_text, current.num_fmt) == (definition.lvl_text, definition.num_fmt)
@@ -1521,7 +1397,7 @@ class _Planner:
         if not section_level and any(isinstance(part, int) and part != ilvl for part in parts) \
                 and not self.reads_as_designation(fmt, section, parent):
             return None  # the counters it shows are not the ones its designation ends with: no field could stand for it
-        levels = self.by_kind["headings"].levels
+        levels = self.by_kind["headings", None].levels
         definition = _level(ilvl, NUM_FMT[fmt.counter], parts,
                             widths={j: levels[j].num_fmt for j in range(9)} if section_level else None)
         return self.claim(ilvl, definition, section_level=section_level)
@@ -1531,7 +1407,7 @@ class _Planner:
         list's level after the section's (``%1.%2`` after a level-1 section), where Word can show the section's
         counters, if that level reads as the label does. None: the label has a foreign-free form of its own
         (:meth:`fallback_label`). Under the ``none`` scheme the section's number is its heading text."""
-        if self.textual or "headings" not in self.by_kind:
+        if self.textual or ("headings", None) not in self.by_kind:
             return None
         return self.heading_slot(fmt, section, section.unit, section.level, section_level=True)
 
@@ -1566,7 +1442,7 @@ class _Planner:
                  ilvl: int, *, counter: str, group: object, cause: tuple[str, ...] = (), explicit: bool = True) -> Num:
         """Number *node* on *num* at *ilvl* of *abstract* and check it against the resolver; returns the num it is on.
 
-        * A later alternative whose number Word would not give (§15.8) takes ``numId`` 0 and the number of the unit
+        * A later alternative whose number Word would not give (§T8) takes ``numId`` 0 and the number of the unit
           it repeats, as fields.
         * A unit whose number Word would give differently (it goes on where the resolver restarts) is put on a num
           that starts there, a fixed setting (§2.7).
@@ -1594,13 +1470,11 @@ class _Planner:
         if peek != node.number:
             used = self.new_num(abstract, ilvl, node.number)
             cause, explicit = (*cause, "resync"), True
-            if abstract.kind == "headings":
-                self.collisions.append((node, word))
-            else:
-                self.shared_counter(
-                    "Word's counter for a level of this list was also used by another list in between; the numbers "
-                    "are kept as the renderer shows them by restarting at a fixed number, which will not follow "
-                    "items added or removed before it.", node.line)
+            # Not known to happen for a document without errors: the numbers of a section are unique (§13.2).
+            self.report("render-docx-shared-counter", "warning",
+                        "Word's counter for a level of this list was also used by another list in between; the numbers "
+                        "are kept as the renderer shows them by restarting at a fixed number, which will not follow "
+                        "items added or removed before it.", node.line)
         step = self.sim.step(used.id, ilvl, unit)
         if abstract.kind != "headings" and step.lo_count not in (-1, step.count):
             self.lo_counts.append((node, step))
@@ -1644,7 +1518,7 @@ class _Planner:
             return "restart-depth"
         if placed.abstract is not abstract:
             return "restart-section" if placed.abstract.kind == "headings" else "restart-family"
-        return "resync"
+        return "restart-sibling"
 
     def report_libreoffice_counts(self) -> None:
         """One information for the units LibreOffice numbers higher than Word does. A level of a list that nothing
@@ -1679,33 +1553,9 @@ class _Planner:
                         f"level {MAX_DEPTH + 1} on are numbered in the format of level {MAX_DEPTH} and restart by fixed "
                         f"values (a bullet has no number to restart).", line)
 
-    def report_collisions(self) -> None:
-        """One finding for the units of the heading list that Word would number off the resolver's because they share
-        a counter with others of their section (§2.7): the first, and how many more. What an edit in Word does to
-        the fixed value depends on the unit: a sub-heading restarted after the clauses of its section keeps it, and
-        the headings after it read higher if it is deleted; a clause or paragraph does not follow what is inserted or
-        deleted before it."""
-        if not self.collisions:
-            return
-        node, word = self.collisions[0]
-        assert node.unit is not None
-        designation = text_of(self.desig[node.unit])
-        more = f" {len(self.collisions) - 1} more units do the same." if len(self.collisions) > 1 else ""
-        if word == "heading":
-            effect = ("The heading keeps that value when clauses or headings are inserted before it, and if it is "
-                      "deleted in Word the headings after it read higher than the renderer's.")
-        else:
-            effect = ("The unit keeps that value: a clause or paragraph inserted or deleted before it in Word does not "
-                      "move it.")
-        self.shared_counter(
-            f"The {word} '{printable(node.label or '')}' has the designation {printable(designation)}, which another "
-            f"unit of its section has too (in every output format their designations collide), and in Word they "
-            f"share one counter. The number is kept as the renderer shows it by restarting at a fixed value. "
-            f"{effect}{more}", node.line)
-
     def report_alternatives(self) -> None:
         """One information for the document's alternatives that share a number: their numbers are fields of the first
-        alternative, which a lawyer can delete in Word (§15.8)."""
+        alternative, which a lawyer can delete in Word (§T8)."""
         if not self.alts:
             return
         holder = next(iter(self.alts.values()))[0]
@@ -1717,10 +1567,13 @@ class _Planner:
                     f"breaks their numbers and every reference to their shared identifier. Render the document "
                     f"with the condition values to produce the final one.", node.line)
 
-    def list_(self, lst: List, section: Section | None, quoted: bool = False) -> None:
+    def list_(self, lst: List, section: Section | None) -> None:
         first = lst.items[0]
         if lst.family == "bullet":
-            self.bullets(lst, section, quoted)
+            self.bullets(lst, section)
+            return
+        if lst.family == "written":
+            self.written(lst, section)
             return
         fmt = lst.format
         assert fmt is not None
@@ -1730,37 +1583,45 @@ class _Planner:
         # abstractNum; past MAX_DEPTH the last level is used again.
         reached = min(depth, MAX_DEPTH - 1)
         chunk, rem = divmod(reached, _LEVELS)
-        levels = self.formats.enumerated if lst.family == "enumerated" else (fmt,)
-        counter = levels[reached % len(levels)].counter
+        enumerated = lst.family == "enumerated"
+        offset = lst.level - depth  # the level the outermost of the lists it is nested in takes, or would take
+        if offset > 0:
+            offset %= len(self.formats.enumerated)
+        sequence = _sequence(self.formats, offset) if enumerated else (fmt,) * MAX_DEPTH
+        counter = sequence[reached].counter
+        of = offset if enumerated else None
         parent = first.parent_unit
         placed = self.placed.get(parent) if parent is not None else None
         parent_live = placed is not None and self.units[parent].num_id not in (None, 0)
-        refs = ([f.ref for f in (self.formats.enumerated[j % len(self.formats.enumerated)] for j in range(depth + 1))]
-                if lst.family == "enumerated" else [fmt.ref] * (depth + 1))
-        shows = section is not None and shows_section(fmt.label, refs, depth, textual=self.textual)
+        refs = [f.ref for f in sequence[:reached + 1]]
+        shows = section is not None and shows_section(fmt.label, refs, reached, textual=self.textual)
         # A label that needs the section's number goes on the heading list's level after the section's; a list nested
         # in a unit that is on the heading list goes on its reserved levels, so that Word keeps restarting it by
         # structure, with the label's counters of the section and of the items on the way as levels of that list.
         # Otherwise the family's own abstractNum, with a label Word can write; and where that abstractNum would have to
         # show a counter of a unit that is not on it, the detached one, which shows each level's own counter alone.
         slot = None
-        if lst.family == "enumerated" and section is not None and not quoted:
+        if enumerated and section is not None:
             if depth == 0 and placed is None:
                 slot = self.qualified(fmt, section) if shows else None
             elif placed is not None and placed.abstract.kind == "headings" and 1 <= depth <= 4:
                 assert parent is not None
                 slot = self.reserved(fmt, depth, section, parent)
-        detached = slot is None and lst.family == "enumerated" and chunk == 0 and self.detaches(depth, parent, placed)
+        detached = slot is None and enumerated and chunk == 0 and self.detaches(depth, parent, placed, offset)
         if slot is not None:
             abstract, ilvl = slot
         elif detached:
-            abstract, ilvl = self.abstract("detached"), depth
+            abstract, ilvl = self.abstract("detached", offset), depth
         else:
-            abstract, ilvl = self.abstract(lst.family if chunk == 0 else f"{lst.family}+{chunk}"), rem
+            abstract, ilvl = self.abstract(lst.family if chunk == 0 else f"{lst.family}+{chunk}", of), rem
         cause: tuple[str, ...] = ()
-        # Nested in an item: that item's num, if it is live, of the same kind and Word counts the list from where the
-        # resolver does (a sibling list continues, a list in a new item restarts); otherwise a num of its own.
-        if (placed is not None and parent_live and placed.abstract is abstract and depth < MAX_DEPTH
+        # Section-qualified items are counted through their section, on one num. Nested in an item: that item's num, if it
+        # is live, of the same kind and Word counts the list from 1 there (a list in a new item restarts); otherwise a
+        # num of its own.
+        through = self.item_nums.get(self.place_key) if lst.level < 0 else None
+        if through is not None and through.abstract_id == abstract.id:
+            num = through
+        elif (placed is not None and parent_live and placed.abstract is abstract and depth < MAX_DEPTH
                 and self.sim.peek(placed.num.id, ilvl) == first.number):
             num = placed.num
         else:
@@ -1768,15 +1629,11 @@ class _Planner:
             if depth >= MAX_DEPTH:
                 cause = ("clamped",)
                 self.report_depth(depth, first.line)
-            elif placed is not None and first.number > 1:
-                cause = ("resync",)
-                self.shared_counter(
-                    "A list that goes on from an earlier list in the same item (the resolver counts them as one) "
-                    "starts at a fixed number in Word: it will not follow items added or removed before it.",
-                    first.line)
             elif placed is not None:
                 cause, message = _RESTARTS[self.restart_class(parent, placed, abstract, deeper=chunk > 0 and rem == 0)]
                 self.report("render-docx-static-restart", "info", message, first.line)
+        if lst.level < 0:
+            self.item_nums[self.place_key] = num
         if slot is not None and abstract.kind == "headings" and depth > 0:
             cause += ("reserved-level",)
         own_only = detached or chunk > 0  # the levels of these abstractNums show each level's own counter alone
@@ -1785,7 +1642,7 @@ class _Planner:
         if own_only and lost:
             self.detached_label(fmt, abstract, ilvl, "list item", lost, placed, first)
         elif fallback:
-            self.fallback_label(fmt, lst.family, min(depth, 8), "list item", first.line)
+            self.fallback_label(fmt, abstract.levels, ilvl, "list item", first.line)
         parent_des = self.desig.get(parent, []) if parent is not None else []
         section_des = self.desig[section.unit] if section is not None and section.unit is not None else []
         for index, item in enumerate(lst.items):
@@ -1801,12 +1658,25 @@ class _Planner:
             used = self.numbered(item, "item", num, abstract, ilvl, counter=counter, group=("list", first.unit),
                                  cause=item_cause)
             piece = fill_tokens(fmt.ref, n=[self.counted(item, fmt.counter)], section=section_des)
-            self.desig[item.unit] = extend_tokens(parent_des, piece, textual=self.textual)
+            self.desig[item.unit] = self.extended(parent_des, piece)
             self.placed[item.unit] = _Placed(used, abstract)
             for child in item.blocks:
-                self.block(child, section, quoted)
+                self.block(child, section)
 
-    def bullets(self, lst: List, section: Section | None, quoted: bool) -> None:
+    def written(self, lst: List, section: Section | None) -> None:
+        """An ordered list of a quote, which is reproduced as written (§8.4): its numbers are text, which Word does not
+        count."""
+        level = self.levels("renumber" if self.formats.renumber is not None else "bullet")[min(lst.depth, _LEVELS - 1)]
+        for item in lst.items:
+            assert item.unit is not None
+            self.nodes[item.unit] = item
+            label = item.label or ""
+            self.units[item.unit] = UnitPlan(item.unit, "item", 0, None, True, (level.left, level.hanging),
+                                             AltNumber((Literal_(label),), "tab"), label, "", None, ("written",), (), None)
+            for child in item.blocks:
+                self.block(child, section)
+
+    def bullets(self, lst: List, section: Section | None) -> None:
         """Bullets count nothing, so every bullet list of the document at one stretch of nine levels is numbered by
         one num; a list nested deeper goes on in the next abstractNum, as the other families do."""
         reached = min(lst.depth, MAX_DEPTH - 1)
@@ -1830,7 +1700,7 @@ class _Planner:
                                              None, cause, (), None)
             self.placed[item.unit] = _Placed(bullet_num, abstract)
             for child in item.blocks:
-                self.block(child, section, quoted)
+                self.block(child, section)
 
 
 def plan_docx(tree: RenderTree, *, file: str | None = None, text_switch: TextSwitch = "documented",

@@ -7,7 +7,7 @@ import pytest
 from conftest import FRONT, html, text
 
 from legaldown_render import RenderRefused, render
-from legaldown_render.urls import displayed_url, is_link_target, is_safe_href
+from legaldown_render.urls import displayed_url, is_link_target
 
 # -- Image paths (§2.3) ----------------------------------------------------------
 
@@ -80,12 +80,10 @@ def test_an_image_inside_a_link_keeps_the_link() -> None:
 
 
 def test_each_image_path_is_the_validators_finding() -> None:
-    # Since 0.5.0 the validator reports each image (one for each occurrence); the
-    # renderer does not report them again.
-    result = render(FRONT + "# A\n\n![a](https://x/p.png) ![b](https://x/p.png) ![c](/q.png)\n")
+    # The renderer does not report them again.
+    result = render(FRONT + "# A\n\n![a](https://x/p.png) ![c](/q.png)\n")
     errors = [d for d in result.diagnostics if d.rule == "path-not-relative"]
-    assert len(errors) == 3
-    assert not any("Its alt text is shown instead." in d.message for d in errors)
+    assert len(errors) == 2
 
 
 def test_strict_refuses_a_non_relative_image() -> None:
@@ -132,19 +130,28 @@ def test_the_not_relative_message_is_generic(path: str) -> None:
     result = render(FRONT + f"# A\n\n![x](<{path}>)\n")
     messages = [d.message for d in result.diagnostics if d.rule == "path-not-relative"]
     assert len(messages) == 1  # the validator's, not repeated
-    assert "never fetched" not in messages[0]
-    assert f"'{path}'" in messages[0] and "is not relative" in messages[0]
+    assert f"'{path}' is not a relative path" in messages[0]
     assert "<img" not in result.output
 
 
 @pytest.mark.parametrize("empty", ["", "  ", "%20"])
 def test_an_image_with_no_path_is_its_alt_text(empty: str) -> None:
     for fmt in ("html", "text"):
-        result = render(FRONT + f"# A\n\nBefore ![the logo](<{empty}>) after.\n", format=fmt, strict=True)
+        result = render(FRONT + f"# A\n\nBefore ![the logo](<{empty}>) after.\n", format=fmt)
         assert "<img" not in result.output
         assert 'src=""' not in result.output
         assert "Before the logo after." in result.output
-        assert not [d for d in result.diagnostics if d.level == "error"]
+        assert "content-not-rendered" in {d.rule for d in result.diagnostics}
+
+
+def test_an_image_that_cannot_be_shown_and_has_no_alt_text_is_a_marker() -> None:
+    body = "# A\n\nBefore ![](img/a%20b.png) after.\n"
+    assert '<img src="img/a%20b.png" alt="">' in html(body)
+    shown = render(FRONT + body, format="text")
+    assert "Before [NOT PROCESSED: image img/a b.png] after." in shown.output
+    assert [(d.level, d.line) for d in shown.diagnostics if d.rule == "content-not-rendered"] == [("warning", 6)]
+    refused = render(FRONT + "# A\n\n![](https://x/p.png)\n", format="html")
+    assert "[NOT PROCESSED: image https://x/p.png]" in refused.output and "<img" not in refused.output
 
 
 # -- Which links are links (§8.7) ------------------------------------------------
@@ -154,25 +161,24 @@ HANDLERS = [
     "ms-appinstaller:?source=https://x/a.appx", "vscode://file/x", "intent://x#Intent;end", "blob:https://x/1",
     "about:blank", "jar:https://x/a.jar!/", "view-source:https://x", "mhtml:file://x", "ms-its:x.chm::/a.htm",
     "C:\\x", "C:/x", "localhost:8080", "magnet:?xt=urn:btih:x", "javascript:alert(1)", "file:///etc/passwd",
-    "data:text/html,x", " MS-MSDT:x",
+    "data:text/html,x", " MS-MSDT:x", "ftp://e/x", "sftp://e/x", "sip:a@e", "sms:+1", "urn:isbn:1", "geo:1,2",
+    "a/b.pdf", "../a.pdf", "#top", "?q=1", "//example.com/x",
 ]
 
 ALLOWED = [
-    "http://e/x", "https://e/x", "mailto:a@e", "tel:+1", "ftp://e/x", "ftps://e/x", "sftp://e/x", "sip:a@e",
-    "sips:a@e", "sms:+1", "urn:isbn:1", "geo:1,2", "news:a.b", "a/b.pdf", "../a.pdf", "#top", "?q=1",
-    "ftp://example.com/f", "sip:alice@example.com", "urn:isbn:0451450523", "https://example.com",
-    "mailto:a@example.com", "tel:+420123456789", "attachments/a.pdf",
+    "http://e/x", "https://e/x", "mailto:a@e", "tel:+1", "https://example.com",
+    "mailto:a@example.com", "tel:+420123456789",
 ]
 
 
 @pytest.mark.parametrize("href", ALLOWED)
-def test_an_allowed_scheme_or_a_relative_url_is_a_link(href: str) -> None:
+def test_an_allowed_scheme_is_a_link(href: str) -> None:
     assert is_link_target(href)
     assert f'<a href="{href}">click</a>' in html(f"# A\n\nSee [click](<{href}>).\n")
 
 
 @pytest.mark.parametrize("href", HANDLERS)
-def test_a_protocol_handler_or_pseudo_scheme_is_not_a_link(href: str) -> None:
+def test_any_other_address_is_not_a_link(href: str) -> None:
     assert not is_link_target(href)
     body = f"# A\n\nSee [click](<{href}>) now.\n"
     result = render(FRONT + body, format="html")
@@ -187,8 +193,7 @@ def test_a_protocol_handler_or_pseudo_scheme_is_not_a_link(href: str) -> None:
     "jav\nascript:x", "vbscript:x", "file:///etc/passwd", "data:text/html,<b>x</b>", "data:image/png;base64,AAAA",
 ])
 def test_a_refused_link_is_its_text_in_both_writers(href: str) -> None:
-    # The builder is handed the URL directly: markdown-it refuses some of these
-    # itself when parsing (§8.7), which is why is_safe_href is only the second line.
+    # The writers are handed the URL directly, as a builder without the check would.
     from legaldown_render.style import load_style
     from legaldown_render.tree import Link, Text
     from legaldown_render.writers.html import HtmlWriter
@@ -197,7 +202,7 @@ def test_a_refused_link_is_its_text_in_both_writers(href: str) -> None:
     inlines = (Link(href, (Text("click"),)),)
     assert HtmlWriter(load_style(None)).inlines(inlines) == "click"
     assert inline_text(inlines) == "click"
-    assert not is_safe_href(href)
+    assert not is_link_target(href)
 
 
 def test_the_scheme_is_judged_as_a_browser_reads_the_url() -> None:
@@ -206,11 +211,11 @@ def test_the_scheme_is_judged_as_a_browser_reads_the_url() -> None:
     # directly, as a browser would read it.
     for href in ("java\tscript:alert(1)", "jav\nascript:x", "\x01javascript:x", " JAVASCRIPT:x", "data:text/html,x",
                  "VBScript:x", "FILE:///x", "ms\t-msdt:x", "\u0000 vscode://x"):
-        assert not is_safe_href(href), repr(href)
         assert not is_link_target(href), repr(href)
-    for href in ("https://example.com", "#section", "attachments/a.pdf", "mailto:a@example.com", "ftp://x/y",
-                 "sip:a@b", "urn:x:y", "x/data:y", "javascript", "HTTPS://X", "\thttps://x"):
-        assert is_safe_href(href), href
+    for href in ("https://example.com", "mailto:a@example.com", "HTTPS://X", "\thttps://x"):
+        assert is_link_target(href), href
+    for href in ("#section", "attachments/a.pdf", "x/data:y", "javascript"):
+        assert not is_link_target(href), href
 
 
 def test_a_refused_link_in_a_document_is_its_text() -> None:
@@ -224,25 +229,13 @@ def test_a_refused_link_in_a_document_is_its_text() -> None:
     assert "alert" not in output
 
 
-def test_a_link_with_an_unusual_scheme_shows_its_url_in_text() -> None:
-    assert "the file <ftp://example.com/f>" in text("# A\n\nGet [the file](ftp://example.com/f).\n")
-
-
-def test_a_refused_link_is_reported_once_as_a_warning() -> None:
-    body = "# A\n\n[a](ms-msdt:x) and [b](ms-msdt:x) and [c](vscode://x) and [d](http://ok) and [e]().\n"
+def test_a_refused_link_is_the_validators_warning() -> None:
+    body = "# A\n\n[a](ms-msdt:x) and [c](vscode://x) and [d](http://ok).\n"
     result = render(FRONT + body, format="html")
-    refused = [d for d in result.diagnostics if d.rule == "render-link-refused"]
+    refused = [d for d in result.diagnostics if d.rule == "link-address-invalid"]
     assert [d.level for d in refused] == ["warning", "warning"]
-    assert "Link to 'ms-msdt:x' is not rendered as a link" in refused[0].message
-    assert "its text is shown" in refused[0].message
-    assert "vscode://x" in refused[1].message
+    assert "ms-msdt:x" in refused[0].message and "vscode://x" in refused[1].message
     assert result.ok  # a Warning does not refuse, even under --strict's Errors
-    assert render(FRONT + body, format="text").diagnostics == result.diagnostics
-
-
-def test_an_empty_or_allowed_link_is_not_reported() -> None:
-    result = render(FRONT + "# A\n\n[a]() [b](<>) [c](https://e) [d](#x) [e](rel/path)\n")
-    assert not [d for d in result.diagnostics if d.rule == "render-link-refused"]
 
 
 # -- Links without a URL or without text -----------------------------------------
@@ -296,49 +289,14 @@ def test_a_link_around_a_picture_keeps_the_picture_not_its_url() -> None:
     assert '<a href="https://example.com"><img src="img/p.png" alt=""></a>' in output
 
 
-# -- Link reference definitions (§4.7, validator#92) -----------------------------
+# -- Link reference definitions (§8.7) -------------------------------------------
 
-def test_a_reference_link_takes_its_definition_and_the_definition_renders_nothing() -> None:
-    output = html('# A\n\nSee [the site][s] and [s].\n\n[s]: https://example.com/a_b "The &amp; site"\n')
-    assert '<a href="https://example.com/a_b" title="The &amp; site">the site</a>' in output
-    assert '<a href="https://example.com/a_b" title="The &amp; site">s</a>' in output
-    assert "[s]:" not in output and "[s]:" not in text("# A\n\nSee [s].\n\n[s]: https://example.com\n")
-
-
-def test_the_first_definition_of_a_label_wins_whatever_its_case() -> None:
-    output = html("# A\n\n[x][Label]\n\n[label]: https://first.example\n\n[LABEL]: https://second.example\n")
-    assert '<a href="https://first.example">x</a>' in output and "second.example" not in output
+def test_a_reference_link_stays_text_and_its_definition_is_an_error() -> None:
+    result = render(FRONT + "# A\n\nSee [the site][s] and [s].\n\n[s]: https://example.com/a_b\n", format="html")
+    assert "See [the site][s] and [s]." in result.output and "<a " not in result.output.split("</header>")[1]
+    assert [d.level for d in result.diagnostics if d.rule == "link-definition"] == ["error"]
 
 
-def test_a_definition_in_a_quote_or_a_list_item_counts_for_the_whole_document() -> None:
-    output = html("# A\n\nSee [q][s] and [i][t].\n\n> [s]: https://s.example\n\n- item\n\n  [t]: https://t.example\n")
-    assert '<a href="https://s.example">q</a>' in output and '<a href="https://t.example">i</a>' in output
-
-
-def test_a_label_with_no_definition_stays_text() -> None:
-    assert "[x][nope]" in text("# A\n\nSee [x][nope].\n")
-
-
-def test_a_reference_image_is_checked_as_its_definitions_path() -> None:
-    source = FRONT + "# A\n\n![logo][r] and ![pic][ok]\n\n[r]: /etc/passwd\n\n[ok]: img/p.png\n"
-    result = render(source, format="html")
-    assert '<img src="img/p.png" alt="pic">' in result.output
-    assert "/etc/passwd" not in result.output and "logo" in result.output
-    errors = [d for d in result.diagnostics if d.rule == "path-not-relative"]
-    # The validator's, once, at the definition's line.
-    assert [d.line for d in errors] == [source.split("\n").index("[r]: /etc/passwd") + 1]
-
-
-def test_a_marker_in_an_item_that_opens_with_a_definition_is_in_its_text() -> None:
-    # The validator reads an item's text from its first block that is not a link
-    # reference definition, and places the item's marker there.
-    for gap in ("", "\n"):
-        output = text(f"# A\n\n- [x]: https://e.com\n{gap}  Item [text][x] {{#item-a}}\n- two\n\nSee {{{{ref: item-a}}}}.\n")
-        assert "(a) Item text <https://e.com>" in output and "See 1(a)." in output
-        assert "{#item-a}" not in output
-
-
-def test_an_item_of_only_definitions_is_left_out_like_a_comment_only_item() -> None:
-    output = text("# A\n\n1. one\n2. [x]: https://e.com\n   <!-- note -->\n3. three [y][x]\n")
-    assert "1. one\n2. three y <https://e.com>" in output
-    assert "\n3." not in output
+def test_text_that_only_looks_like_a_definition_is_text() -> None:
+    assert "[Note]: see the annex" in text("# A\n\n[Note]: see the annex\n")
+    assert "[Note]: TBC" in text("# A\n\n\\[Note]: TBC\n")

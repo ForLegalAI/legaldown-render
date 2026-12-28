@@ -123,15 +123,15 @@ def fill_tokens(template: str, *, n: Sequence[Token], path: Sequence[Token] = ()
     return out
 
 
-def extend_tokens(designation: Sequence[Token], piece: Sequence[Token], *, textual: bool) -> list[Token]:
+def extend_tokens(designation: Sequence[Token], piece: Sequence[Token], *, spaced: bool) -> list[Token]:
     """:func:`.numbering.extend` on tokens: *designation* followed by *piece*; the piece loses leading dots when
-    nothing precedes it or under the ``none`` scheme, where a space goes before it."""
+    nothing precedes it or after heading text (*spaced*), where a space goes before it."""
     piece = list(piece)
-    if (not designation or textual) and piece and isinstance(piece[0], Lit):
+    if (not designation or spaced) and piece and isinstance(piece[0], Lit):
         piece[0] = Lit(piece[0].text.lstrip("."))
     if not designation:
         return [token for token in piece if token != Lit("")]
-    if textual:
+    if spaced:
         return [*designation, Lit(" "), *(token for token in piece if token != Lit(""))]
     return [*designation, *piece]
 
@@ -150,8 +150,7 @@ LevelParts = tuple[str | int, ...]
 _PLACEHOLDER = re.compile(r"%([1-9])")
 
 
-def level_text(label: str, refs: Sequence[str], level: int, *, section: Sequence[Token] | None,
-               textual: bool = False) -> LevelParts:
+def level_text(label: str, refs: Sequence[str], level: int, *, section: Sequence[Token] | None) -> LevelParts:
     """The ``lvlText`` of level *level* of a list, from its ``label`` template, as parts.
 
     Only counters of the list's own levels can be shown (Word's ``%k`` names a level of the same abstractNum), so
@@ -162,7 +161,7 @@ def level_text(label: str, refs: Sequence[str], level: int, *, section: Sequence
     designation: list[Token] = []
     for j in range(level + 1):
         piece = fill_tokens(refs[j], n=[Count(j, "")], section=section)
-        designation = extend_tokens(designation, piece, textual=textual)
+        designation = extend_tokens(designation, piece, spaced=False)
     tokens = fill_tokens(label, n=[Count(level, "")], path=designation, section=section)
     parts: list[str | int] = []
     for token in tokens:
@@ -202,13 +201,14 @@ _SECTION = "section"
 def shows_section(label: str, refs: Sequence[str], level: int, *, textual: bool = False) -> bool:
     """True if the label of level *level* of a list in a section shows a counter of the section: it uses
     ``{section}``, or ``{path}`` of a designation that starts from the section's. Judged on the filled-in label
-    (a counter of the section is in it), not on how the template is spelled."""
+    (a counter of the section is in it), not on how the template is spelled. Under the ``none`` scheme (*textual*)
+    ``{section}`` is empty, since a section has no number (§13.2)."""
     section: list[Token] = [Count(_SECTION, "")]
     designation: list[Token] = list(section)
     for j in range(level + 1):
         designation = extend_tokens(designation, fill_tokens(refs[j], n=[Count(j, "")], section=section),
-                                    textual=textual)
-    tokens = fill_tokens(label, n=[Count(level, "")], path=designation, section=section)
+                                    spaced=False)
+    tokens = fill_tokens(label, n=[Count(level, "")], path=designation, section=[] if textual else section)
     return any(isinstance(token, Count) and token.owner == _SECTION for token in tokens)
 
 

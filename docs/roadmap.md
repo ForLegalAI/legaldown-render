@@ -200,7 +200,7 @@ Word styles the DOCX now names.
 - **Print width**: a printed HTML page no longer keeps the screen's width limit (`html.max_width`); the print rule that
   lifts it came before the screen rule it overrides
 
-### v0.10 — LegalDown attachments (this release)
+### v0.10 — LegalDown attachments (released)
 
 - The content of LegalDown attachment files after the body, read through `RenderOptions.resolve` or `--attachments`
   ([ADR 0009](decisions/0009-attachments-through-a-reader.md)): one set of identifiers, terms and references with the
@@ -208,14 +208,44 @@ Word styles the DOCX now names.
 - `attachments.numbering` (`restart`, `continue`) and `references.scoped` (§13.3, §13.8)
 - Templates assembled with their attachments
 
-### v0.11 — PDF
+### v0.11 — Validator 0.7.0, specification 0.3 (this release)
+
+Built on `legaldown-validator` 0.7.0 (`>=0.7.0,<0.8`), which implements LegalDown 0.3. That version changes the format, so
+**documents written for 0.2 must be rewritten** (the validator names what is old, `old-syntax`), and rendered output changes.
+
+- **What a document is.** Parties are one list with a `side` each, values are `{{date:}}`, `{{money: 500 EUR}}`,
+  `{{duration: 30 days}}` and `{{text:}}`, headings and frontmatter values are plain text, raw HTML is printed as text, links go to
+  `http`, `https`, `mailto` and `tel` addresses only
+- **Numbers.** Every list starts at 1 and bullet lists have five levels of letters and numbers. In a section with
+  subsections, section-qualified items and paragraphs take formats of their own, so no two units of a section read alike;
+  `ref-ambiguous` reports the rest. A list in a quote keeps the numbers it is written with. An attachment's sections always
+  start at 1, and a reference into another file reads "2.1 (Schedule 1: Pricing)"
+- **What is not read is said the same way everywhere**: `[NOT PROCESSED: …]` and the Warning `content-not-rendered`, for an
+  include, a LegalDown attachment, a reference or term that an unread file may declare, and an image without alt text in a format that
+  shows none. A reference to a paragraph without a number is an Error with `[BROKEN REF: id]`
+- **Definitions** keep their quotation marks (`definitions.quotation_marks: false` leaves them out)
+- **Styles.** Removed: `attachments.numbering`, `labels.attachment_file`. New defaults: `references.scoped` is
+  `{reference} ({scope})`, `title_block.effective_date` is false, `enumeration.levels` has five formats. A `locale` of another
+  language than the document's is not used. A style that leaves out the parties or signatures is reported
+- **Rules.** New: `render-parties-omitted`, `render-signatures-omitted`, `render-text-limit`. Gone, for the specification's own
+  or because plain headings and titles cannot cause them: `render-not-processed`, `render-ref-ambiguous`,
+  `render-link-refused`, `render-designation-*`, `render-title-*`, `render-docx-reference-cycle`. `render-attachment-limit` is
+  an Error also for a file that nests too deeply
+- **The render tree.** Removed: `AttachmentPart.start`. New: `List.level`, `List.quoted`, the family `written`, `Paragraph.format`,
+  `NumberingFormats.qualified`, `image_text()`; the quotation marks of a definition are `Text` beside its `DefinedTerm`. `AttachmentPart.file` is the name of a slip
+  sheet's file; an item after a numbered paragraph has that paragraph as its `parent_unit`
+- **The package.** `CAPABILITIES` (`{"render": "one file"}`, §17.1) takes the place of `CONFORMANCE_LEVEL`, as in the
+  validator
+- **Final check.** `final=True` refuses a document with any Error, as `strict` does (§16.12)
+
+### v0.12 — PDF
 
 - Choose the engine ([ADR 0004](decisions/0004-html-first.md)). The leading option is WeasyPrint
   on the HTML writer; its print stylesheet already exists
 - Running headers and footers, and page numbers, from the style's `page` settings (`page.header` and
   `page.footer` exist since the DOCX writer; the HTML writer's print stylesheet does not read them yet)
 
-### Later — Full level
+### Later — more than one file
 
 Includes, amendments, and bilingual rendering. These need further files, which would come from the same
 reader as attachments (v0.10).

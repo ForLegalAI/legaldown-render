@@ -38,9 +38,9 @@ def test_a_control_character_in_an_image_path_is_escaped_in_the_message() -> Non
 
 def test_a_control_character_in_a_link_is_escaped_in_the_message() -> None:
     result = render(FRONT + f"# A\n\n[x](<ms-msdt:{EVIL[8:]}>)\n")
-    message = next(d.message for d in result.diagnostics if d.rule == "render-link-refused")
+    message = next(d.message for d in result.diagnostics if d.rule == "link-address-invalid")
     assert "\x1b" not in message and "\x07" not in message and "\n" not in message and "\u202e" not in message
-    assert "\\x1b" in message
+    assert "%1b[2J" in message  # an address is quoted as it is written
 
 
 # -- Standard error of the command -----------------------------------------------
@@ -63,7 +63,7 @@ def test_the_cli_writes_no_control_character_from_a_document_to_standard_error(t
     source.write_text(FRONT + f"# A\n\n![x](<{EVIL}>) [y](<ms-msdt:{EVIL[8:]}>)\n", encoding="utf-8")
     done = run_cli(str(source), "-f", "text")
     err = _stderr(done.stderr)
-    assert "path-not-relative" in err and "render-link-refused" in err
+    assert "path-not-relative" in err and "link-address-invalid" in err
     assert "\x1b" not in err and "\x07" not in err and "\u202e" not in err
     assert "\r" not in err
     assert not any(line.startswith("error: [x]") for line in err.splitlines())

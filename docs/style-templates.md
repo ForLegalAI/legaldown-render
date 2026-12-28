@@ -15,8 +15,8 @@ The renderer keeps two kinds of settings apart on purpose
 | Where | A YAML file, reused across documents and shared across a team | CLI flags or `RenderOptions` |
 | Override per job | `--set key=value`, `--locale`, `overrides={...}` | n/a |
 
-The document never holds presentation settings. Its `language` is only a hint, used when the
-style sets no `locale` (§10.1) and to pick the built-in labels (§13.7).
+The document never holds presentation settings. Its `language` decides the language of the values (§10.1): the style's
+`locale` chooses a format within it, `en-GB` or `en-US`. It also picks the built-in labels (§13.7).
 
 ## How a style is resolved
 
@@ -62,8 +62,8 @@ so it loads from any directory.
 
 | Name | Look |
 |---|---|
-| `default` | Decimal numbering (1. / 1.1 / 1.1.1), (a) / (i) / (A) list items, bold defined terms, a neutral serif page |
-| `continental` | Numbered articles, section-qualified list items (2.1, 2.2), and numbered paragraphs, for "Article 5(2)" references |
+| `default` | Decimal numbering (1. / 1.1 / 1.1.1), (a) / (i) / (A) / (1) / (I) list items, bold defined terms, a neutral serif page |
+| `continental` | Numbered articles, section-qualified list items (2.1, 2.2), and numbered paragraphs, for "Article 5(2)" references. In a section with subsections, whose numbers 2.1 and 2.2 are, items begin with a) instead |
 | `outline` | Legal outline: I. / A. / 1. / a. |
 
 ## Reference
@@ -73,7 +73,7 @@ version: 1                   # style format version
 name: house
 extends: continental         # built-in name or relative path; default: default
 
-locale: cs-CZ                # formatting locale (§10.1); unset: the document's language
+locale: cs-CZ                # formatting locale (§10.1), of the document's language: one of another is not used (render-locale-fallback); unset: the language alone
 
 numbering:                   # §13.1
   scheme: decimal            # decimal | legal-outline | mixed | none
@@ -81,24 +81,27 @@ numbering:                   # §13.1
     - { counter: upper-roman, label: "Article {n}", ref: "{n}" }
 
 enumeration:                 # §13.2
-  enabled: true              # false: plain bullets; refs to items fall back to the section
-  levels:                    # by nesting depth, cycling deeper
+  enabled: true              # false: plain bullets, but a list a {{ref:}} leads into is enumerated all the same
+  levels:                    # by nesting depth, cycling deeper; "{section}.{n}" first: 5.1, 5.2 (see "Numbers from the section")
     - { counter: lower-alpha, label: "({n})", ref: "({n})" }
     - { counter: lower-roman, label: "({n})", ref: "({n})" }
     - { counter: upper-alpha, label: "({n})", ref: "({n})" }
+    - { counter: decimal, label: "({n})", ref: "({n})" }
+    - { counter: upper-roman, label: "({n})", ref: "({n})" }
   ordered: renumber          # renumber (1., 2.) | enumerate (apply levels)
 
-paragraphs:                  # §13.2, off by default
+paragraphs:                  # §13.2, off by default: a {{ref:}} to a paragraph is then an Error (ref-not-enumerated)
   numbered: false
   format: { counter: decimal, label: "{section}.{n}", ref: ".{n}" }
 
 references:
   format: "{designation}"    # how {{ref:}} displays, e.g. "4.2(b)"
-  scoped: "{scope}, {reference}"   # into another file, where attachments restart their numbers: "Schedule 1: Pricing, 2.1";
+  scoped: "{reference} ({scope})"  # into another file, each of which is numbered on its own: "2.1 (Schedule 1: Pricing)";
                              # {scope} is the title of the attachment or the document, {reference} what `format` gives
 
 definitions:
   style: bold                # the defining occurrence: bold | italic | underline | small-caps | plain
+  quotation_marks: true      # false leaves out the quotation marks around a term where it is defined
   term_style: plain          # every {{term:}} reference
 
 values:
@@ -107,20 +110,20 @@ values:
   duration: long             # long (12 months) | short | narrow
 
 placeholders:
-  blank: "[_____]"           # empty, or only whitespace/invisible characters: renders [TBD: id] (§13.5 rule 6);
+  blank: "[_____]"           # empty, or only whitespace/invisible characters: renders [TBD: id] (§13.5);
                              # {id}, {name} ("Purchase price"), {prompt} label each blank: "[{name}]" (see "Blanks")
-  show_prompt: false         # show the question's prompt next to the blank (§15.8)
+  show_prompt: false         # show the question's prompt next to the blank (§T8)
 
-title_block: { parties: true, effective_date: true, version: false }
+title_block: { parties: true, effective_date: false, version: false }   # parties: false is reported (render-parties-omitted)
 contents: { enabled: false, depth: 2, attachments: true }     # table of contents after the title block; depth 1-5
                                                               # counts number levels ("2.1" is 2); attachments listed last, with
                                                               # their sections below them as far as depth goes (from 3 on)
 attachments:
-  render: placeholder        # placeholder | omit: an attachment whose file is not read; the content of one that is read is always shown
+  render: placeholder        # placeholder | omit: an attachment that is no LegalDown file, such as a PDF: its title and its file's
+                             # name, or nothing (reported, content-not-rendered); a LegalDown attachment is always shown
   separator: page-break      # page-break | rule | none (plain text: `---` around attachments unless none)
-  numbering: restart         # restart | continue: a LegalDown attachment's sections are numbered from 1, or on from those before it (§13.8)
-signatures: { enabled: true, page_break_before: false }      # the document's include_signatures: false wins;
-                                                              # page_break_before: a new page (HTML print, DOCX)
+signatures: { enabled: true, page_break_before: false }      # one block for each party that signs; false is reported
+                                                              # (render-signatures-omitted); page_break_before: a new page (HTML print, DOCX)
 template_view: { choice_separator: " / ", empty_choice: "" }
 
 labels:                      # every word the renderer generates; unset: built-in for the document language
@@ -128,7 +131,7 @@ labels:                      # every word the renderer generates; unset: built-i
   condition: "Only if: {condition}"
   # condition_true, condition_false, condition_is, condition_is_not: unset (see "Condition labels")
   # identification_number, date_of_birth, address, represented_by, effective_date, version,
-  # attachments, contents, attachment_file ("{file}"), signatures, signature_date, signature_place,
+  # attachments, contents, signatures, signature_date, signature_place,
   # signature_name, signature_title
   colon: ": "                # between a label and its value; French: no-break space, then ": "
 
@@ -178,13 +181,24 @@ Headings, list items, and paragraphs are all numbered with the same building blo
 | `ref` | This level's piece of a **designation**, the text `{{ref:}}` renders |
 
 Both templates can use `{n}` (this level's counter), `{path}` (the full designation up to this
-level), and `{section}` (the containing section's designation, for items and paragraphs). In the
-preamble, which has no section, `{section}` is empty and it is removed together with the `.` after
-it, so `label: "{section}.{n}"` shows "1", not ".1". For example, decimal headings use
+level), and `{section}` (the containing section's designation, for items and paragraphs). For example, decimal headings use
 `label: "{path}"` and `ref: ".{n}"`. Legal enumeration uses `label: "({n})"` and `ref: "({n})"`, so the
 second item of Section 2.3 is shown as "(b)" and
-referenced as "2.3(b)". Under the `none` scheme, designations are heading text as rendered (references and terms in it resolved), and item pieces
+referenced as "2.3(b)". Under the `none` scheme, designations are the heading's text, and item pieces
 are set off by a space ("Termination (a)", §13.3).
+
+### Numbers from the section
+
+A first format of `enumeration.levels` with `{section}` in its label, `label: "{section}.{n}", ref: ".{n}"`, numbers a
+section's first-level items 5.1, 5.2, ... through the whole section, also over several lists. `paragraphs.format` can do
+the same for paragraphs, but not both: the numbers would be the same, so such a style is refused.
+
+Where 5.1 and 5.2 are subsections of the section, the same numbers would name two things (§13.2). There, and before the
+first heading, where there is no section, a list takes the formats after the first one (`a)`, `i)`), and paragraphs are
+`(1)`, `(2)`, ... Everything else needs no setting: every other list begins at its first number, and under
+`numbering.scheme: mixed`, whose headings use the formats of `enumeration.levels` too, a list goes on where the heading of
+its section stops (in section 1(a), with (i)). A list in a quote or a drafting note keeps the numbers it is written
+with (§8.4).
 
 ### Text templates and their fields
 
@@ -195,7 +209,7 @@ setting (a typo would otherwise be shown literally), and so is a missing require
 where the setting is in use: the `ref` of `numbering.levels` is required to hold `{n}` unless
 `numbering.scheme` is `none` (a reference then shows the heading text); the `ref` of
 `enumeration.levels` only when lists are enumerated (`enumeration.enabled: true`, or `ordered:
-enumerate`); `paragraphs.format.ref` only when `paragraphs.numbered` is true. A typo in a field is
+enumerate`; otherwise a list that a reference needs enumerated takes the default formats); `paragraphs.format.ref` only when `paragraphs.numbered` is true. A typo in a field is
 flagged either way. Plain labels substitute nothing, so they are not checked: `{word}` in one is
 just text.
 
@@ -207,11 +221,10 @@ just text.
 | `enumeration.levels[].ref`, `paragraphs.format.ref` | `{n}`, `{section}` | `{n}`, when lists are enumerated / paragraphs are numbered |
 | `references.scoped` | `{scope}`, `{reference}` | both, or the reference does not say where it points; an untrusted style may use each once |
 | `references.format` | `{designation}` | `{designation}`, or every reference reads the same |
-| `labels.condition` | `{condition}` | `{condition}`, as §15.8 requires the condition to be shown; an empty value is allowed and shows the bare condition |
+| `labels.condition` | `{condition}` | `{condition}`, as §T8 requires the condition to be shown; an empty value is allowed and shows the bare condition |
 | `labels.condition_true`, `labels.condition_false` | `{question}`, `{condition}` | `{question}` or `{condition}`; an empty value shows the bare condition |
 | `labels.condition_is`, `labels.condition_is_not` | `{question}`, `{answer}`, `{condition}` | `{question}` or `{condition}`, and `{answer}` or `{condition}`; an empty value shows the bare condition |
 | `placeholders.blank` | `{id}`, `{name}`, `{prompt}` | none; any other braces are text (`{TBD}` renders as written) |
-| `labels.attachment_file` | `{file}` | none |
 | `page.header.*`, `page.footer.*` (left, center, right) | `{page}`, `{pages}`, `{title}`, `{version}`, `{date}` | none: an empty text shows nothing |
 | every other label | not checked: braces are text | none |
 
@@ -226,28 +239,25 @@ takes the built-in one for the document language, which always passes.
 
 ### Blanks
 
-`placeholders.blank` is the text of every blank (§13.5 rule 5). Three fields label each blank instead of
+`placeholders.blank` is the text of every blank (§13.5). Three fields label each blank instead of
 drawing the same line everywhere:
 
 | Field | Is | `{{placeholder: purchase-price}}` |
 |---|---|---|
 | `{id}` | the placeholder id | `purchase-price` |
 | `{name}` | the id as words: hyphens become spaces, the first letter upper case | `Purchase price` |
-| `{prompt}` | the declared question's `prompt` (§15.2), stripped; without one, `{name}` | `Price, excluding VAT` |
+| `{prompt}` | the declared question's `prompt` (§T2), stripped; without one, `{name}` | `Price, excluding VAT` |
 
-`blank: "[{name}]"` renders `[Purchase price]`. Any other braces are text. A blank's `note=` is never shown:
-the specification keeps notes out of rendered output (§10.1, §13.5 rule 4). §13.5 rule 6 is judged on the filled
+`blank: "[{name}]"` renders `[Purchase price]`. Any other braces are text. Whether a blank can be seen (§13.5) is judged on the filled
 text: a blank whose text fills to nothing visible (`"{prompt}"` with a prompt of a zero-width space) renders
 `[TBD: id]`. `{prompt}` is written on one line. After a partial assembly (an answers set that leaves blanks
-open), the assembled document no longer declares the questions, so `{prompt}` shows `{name}` there. The text appears wherever the
-blank does, also in a document title, a `{title}` in a page header, and a reference to a heading that holds the
-blank under `numbering.scheme: none`. In HTML a blank with fields may wrap, as words do (`ld-blank-label`); the
+open), the assembled document no longer declares the questions, so `{prompt}` shows `{name}` there. In HTML a blank with fields may wrap, as words do (`ld-blank-label`); the
 plain one stays on one line. `placeholders.show_prompt` still adds `(prompt)` after the blank, so with
 `blank: "[{prompt}]"` it shows the prompt twice.
 
 ### Condition labels
 
-In the template view (§15.8) a conditional unit shows a label with its condition. `labels.condition`
+In the template view (§T8) a conditional unit shows a label with its condition. `labels.condition`
 (`"Only if: {condition}"`) shows the condition as written: `vat`, `!vat`, `forum:courts`, `!forum:courts`. A
 style may give each of the four shapes of condition a label of its own:
 
@@ -336,15 +346,15 @@ may use these fields, and any other `{name}` in braces is refused when the style
 | `{version}` | the frontmatter's `version`; empty when the document has none |
 | `{date}` | the frontmatter's `effective_date`, formatted as `values.date` says for the formatting locale; empty when the document has none |
 
-`{version}` and `{date}` are the same text the title block shows for them (directives in them resolved
-the same way, a valid date formatted as `values.date` says), whether or not `title_block` shows them
+`{version}` and `{date}` are the same text the title block shows for them (a valid date formatted as `values.date`
+says), whether or not `title_block` shows them
 there. A text that is empty everywhere (the header by default) writes no header at all.
 
 **Where it applies.** The **DOCX** writer writes them: `{page}` and `{pages}` are `PAGE` and `NUMPAGES`
 fields that Word and LibreOffice count while laying out the pages (a viewer that lays out no pages shows
 the cached "1", so the default footer reads "1 / 1" there), and the other three fields are text.
 A single text is aligned; two or three are separated by tab stops at the middle and the right margin.
-The **HTML** and plain-text writers do not read them yet; the PDF writer will (v0.11).
+The **HTML** and plain-text writers do not read them yet; the PDF writer will (v0.12).
 
 ```yaml
 page:

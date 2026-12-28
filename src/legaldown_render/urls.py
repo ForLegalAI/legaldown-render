@@ -12,22 +12,12 @@ import re
 import unicodedata
 from urllib.parse import quote, unquote
 
-#: The schemes a link may use: the web, mail and phone, file transfer, and a
-#: few that name a thing rather than start a program. Nothing else is a link:
-#: a protocol handler (``ms-msdt:``, ``search-ms:``, ``vscode:``, ``intent:``),
-#: a pseudo-scheme (``C:\x``, ``localhost:8080``), script, ``file:``, and
-#: ``data:`` render as their text, and the resolver reports it. §8.7 requires
-#: links to be hyperlinks, but a renderer reads documents it did not write
-#: (docs/concepts.md, principle 6), so it is an allow-list rather than a list
-#: of what is known to be dangerous. A URL with no scheme (a relative path, a
-#: ``#fragment``) is a link too. markdown-it's own ``validateLink`` is turned
-#: off in the builder, so that the resolver can see and report an image path
-#: that is not relative (§2.3); this list is the gate, and the HTML writer
-#: applies it to every ``href`` and ``src`` it emits (a link, an image, a
-#: value's link).
-LINK_SCHEMES = frozenset({
-    "http", "https", "mailto", "tel", "ftp", "ftps", "sftp", "sip", "sips", "sms", "urn", "geo", "news",
-})
+#: The schemes a link's address may begin with, in any letter case (§8.7). Any other address, such as
+#: ``javascript:...``, ``//host/page`` or ``terms.html``, is no link: the text is shown without it, and the validator
+#: reports it (``link-address-invalid``), so that a document runs no code and opens no file on the reader's computer.
+#: markdown-it's own ``validateLink`` is turned off in the builder, so that the resolver can see an image path that is
+#: not relative (§2.3); this list is the gate, and both writers apply it to every link they make.
+LINK_SCHEMES = frozenset({"http", "https", "mailto", "tel"})
 
 _SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*):")
 # What the WHATWG URL parser ignores before it reads a scheme: tabs and
@@ -50,18 +40,10 @@ def url_scheme(url: str) -> str | None:
     return scheme.group(1).lower() if scheme else None
 
 
-def is_safe_href(href: str) -> bool:
-    """True if *href* has no scheme, or one in :data:`LINK_SCHEMES`, judged as a
-    browser parses the URL."""
-    scheme = url_scheme(href)
-    return scheme is None or scheme in LINK_SCHEMES
-
-
 def is_link_target(href: str) -> bool:
-    """True if a link to *href* is made: it names something, and its scheme is
-    one links may use. An empty destination would be a link to the page itself.
-    Both writers and the resolver's report use this one predicate."""
-    return bool(_as_read(href)) and is_safe_href(href)
+    """True if a link to *href* is made: its scheme is one links may use (:data:`LINK_SCHEMES`), judged as a browser
+    parses the URL. Both writers use this one predicate."""
+    return url_scheme(href) in LINK_SCHEMES
 
 
 def displayed_url(href: str) -> str:
@@ -100,9 +82,9 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
 
     * ``"not-relative"`` (``path-not-relative``): it has a URI scheme
       (``https://``, ``file://``, ``data:``), which includes a Windows drive
-      path (``C:\\x``, ``C:/x``, a scheme as far as a parser can tell), or
-      starts with ``/`` or ``\\`` (so also ``//host``), or has a control
-      character inside it (NUL, ESC, ...);
+      path (``C:/x``, a scheme as far as a parser can tell), or starts with
+      ``/`` (so also ``//host``), or has a backslash anywhere, which works on
+      one operating system only, or a control character inside it (NUL, ESC, ...);
     * ``"outside-root"`` (``path-outside-root``): there is a document root
       (*base* is not None) and the path leaves it.
 
@@ -113,11 +95,8 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
     read, so a symbolic link is not followed, and a path that does not exist is
     as good as any. An empty path names nothing and has no problem.
 
-    How the path is read: a backslash is a separator (the renderer's reading,
-    so that a path that goes up on Windows is not missed; it matters only with a
-    root, a leading one is already not relative), and so are ``.. ``, ``...``
-    and ``. `` with trailing dots and spaces, which Windows reads as ``..`` and
-    ``.``. What a browser ignores (tabs and newlines anywhere, control
+    How the path is read: ``.. ``, ``...`` and ``. `` with trailing dots and
+    spaces are ``..`` and ``.``, as Windows reads them. What a browser ignores (tabs and newlines anywhere, control
     characters and spaces at either end: a YAML block scalar ends in a newline)
     is ignored. A control character left inside the path (NUL, ESC, ...) is not
     a file name a renderer can name safely, and is ``not-relative``. *url*
@@ -128,12 +107,12 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
     read = _as_read(unquote(path) if url else path)
     if not read:
         return None
-    if _SCHEME_RE.match(read) or read[0] in "/\\" or any(unicodedata.category(c) == "Cc" for c in read):
+    if _SCHEME_RE.match(read) or read[0] == "/" or "\\" in read or any(unicodedata.category(c) == "Cc" for c in read):
         return "not-relative"
     if base is None:
         return None
     depth = 0 if base == "." else len([part for part in base.split("/") if part])
-    for part in read.replace("\\", "/").split("/"):
+    for part in read.split("/"):
         if _PARENT_RE.match(part):
             depth -= 1
             if depth < 0:

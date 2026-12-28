@@ -101,7 +101,7 @@ def _parser() -> argparse.ArgumentParser:
                              "attachment, the title and the file name are shown")
     parser.add_argument("--root", metavar="DIR",
                         help="the document root (§2.3): a file reference (an include, an attachment, amends, "
-                             "supersedes, a translation, an image) that leaves DIR is an error "
+                             "a translation, an image) that leaves DIR is an error "
                              "(path-outside-root), and the file is not used. The document must be inside DIR "
                              "(standard input counts as at DIR itself). Without it, ../ is allowed")
     parser.add_argument("--untrusted", action="store_true",
@@ -118,11 +118,11 @@ def _parser() -> argparse.ArgumentParser:
                              "letter, then letters, digits, - and _")
     parser.add_argument("--strict", action="store_true", help="refuse to render a document that has errors")
     parser.add_argument("--answers", metavar="FILE",
-                        help="a YAML or JSON answers set (§15.7.1): the template is assembled with it and the "
+                        help="a YAML or JSON answers set (§T7.1): the template is assembled with it and the "
                              "assembled document rendered")
     parser.add_argument("--final", action="store_true",
                         help="the document is meant for signature: a remaining blank, questions key, condition, "
-                             "choice, or drafting note is an error (§15.9); with --strict, it is refused")
+                             "choice, or drafting note is an error (§16.12); with --strict, it is refused")
     parser.add_argument("-q", "--quiet", action="store_true", help="do not list diagnostics")
     parser.add_argument("--print-style", action="store_true",
                         help="print the effective style — the one --style, --set and --locale produce — as YAML, and exit")
@@ -216,15 +216,16 @@ def main(argv: list[str] | None = None) -> int:
 
     answers = None
     if args.answers:
-        # Read by load_answers (§15.7.1). Unlike ``legaldown assemble``, the answers are not
-        # coerced (Template.coerce): they must already have the §15.7.1 shapes.
+        # Read by load_answers (§T7.1). Unlike ``legaldown assemble``, the answers are not
+        # coerced (Template.coerce): they must already have the §T7.1 shapes.
         try:
             answers = load_answers(args.answers)
         except OSError as error:
             _complain(f"legaldown-render: cannot read {Path(args.answers)}: {error}")
             return 1
         except AnswersError as error:
-            _complain(f"legaldown-render: {error}")
+            where = printable(str(Path(args.answers))) + (f", line {error.line}" if error.line is not None else "")
+            _complain(f"legaldown-render: cannot read the answers in {where}: {printable(str(error))}")
             return 1
 
     options = RenderOptions(format=output_format, style=args.style, overrides=overrides,

@@ -39,23 +39,23 @@ def test_the_prefix_changes_nothing_but_ids_and_links() -> None:
     assert prefixed.replace(' id="ld-', ' id="').replace(' href="#ld-', ' href="#') == plain
 
 
-def test_authored_and_attachment_links_are_prefixed_and_others_are_not() -> None:
+def test_reference_and_attachment_links_are_prefixed_and_others_are_not() -> None:
     source = ("---\ntitle: T\nattachments:\n  - id: annex\n    title: Annex\n    file: annex.pdf\n---\n\n"
-              "# Scope {#scope}\n\nSee [scope](#scope), {{attach: annex}}, [site](https://example.com/#top) "
+              "# Scope {#scope}\n\nSee {{attach: annex}}, [site](https://example.com/#top) "
               "and {{ref: scope}}.\n")
     output = html(source, html_id_prefix="p-")
     assert 'id="p-scope"' in output
-    assert 'href="#p-scope">scope</a>' in output
+    assert 'href="#p-scope">1</a>' in output
     assert 'href="https://example.com/#top"' in output
     assert set(FRAGMENTS.findall(output)) <= set(IDS.findall(output))
     assert any(fragment != "p-scope" for fragment in FRAGMENTS.findall(output))  # the attachment's
 
 
-def test_a_bare_fragment_and_ids_of_the_host_page_stay_as_written() -> None:
+def test_an_authored_link_never_leads_within_the_page() -> None:
+    # §8.7: a link leads to an https:, http:, mailto: or tel: address; within the document, {{ref:}} does.
     output = html("# Scope {#scope}\n\n[top](#), [skip](#main) and [scope](#scope).\n", html_id_prefix="ld-")
-    assert 'href="#">top</a>' in output
-    assert 'href="#main">skip</a>' in output
-    assert 'href="#ld-scope">scope</a>' in output
+    assert "top, skip and scope." in output
+    assert FRAGMENTS.findall(output) == []
 
 
 def test_the_writer_checks_the_prefix_itself() -> None:
@@ -74,14 +74,13 @@ def test_the_writer_gives_ids_to_the_anchors_of_the_tree_and_no_others(name: str
     assert set(IDS.findall(result.output)) == tree_anchors(result.tree)
 
 
-def test_inlines_written_on_their_own_prefix_every_fragment_but_a_bare_one() -> None:
+def test_inlines_written_on_their_own_carry_the_prefix() -> None:
     from legaldown_render.style import load_style
-    from legaldown_render.tree import Link, Text
+    from legaldown_render.tree import CrossRef
     from legaldown_render.writers import HtmlWriter
 
     writer = HtmlWriter(load_style("default"), id_prefix="ld-")
-    assert 'href="#ld-scope"' in writer.inlines((Link("#scope", (Text("x"),)),))
-    assert 'href="#"' in writer.inlines((Link("#", (Text("x"),)),))
+    assert 'href="#ld-scope"' in writer.inlines((CrossRef("1", "scope"),))
 
 
 def test_the_option_comes_after_the_existing_ones() -> None:

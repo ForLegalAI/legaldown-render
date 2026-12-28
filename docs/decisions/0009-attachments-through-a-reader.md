@@ -69,3 +69,10 @@ answered:
 - The validator still reports `ldv-check-skipped` for attachments, whose message names the check for a
   missing file; the renderer makes that one (`attachment-file-missing`).
 - Includes, amendments and bilingual sets stay as they are.
+- 2026-12-28: specification 0.3 and validator 0.7.0 settle some of this. An attachment is always numbered from 1 (§13.8), so
+  the setting `attachments.numbering` and the `continue` half of points 5 and 6 are gone, and a reference into another file
+  reads "2.1 (Schedule 1: Pricing)" by default (§13.3). The validator's index now lists the sections of all
+  the files, with identifiers and numbers, so the combined document of point 4 is the validator's own; `annexes.py` still asks for
+  each file's markers. A file that is not read shows the same marker with the Warning `content-not-rendered` (§17.2); it is
+  an Error beside that where the file is missing, repeated or past a limit. The levels of conformance are replaced by claims
+  (§17.1): the renderer claims "Render, one file".

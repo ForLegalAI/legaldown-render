@@ -86,10 +86,10 @@ def test_the_snippet_of_the_checklist_makes_the_documents_it_names(tmp_path: Pat
     about_attachments = {"attachments-not-listed", "no-attachments-label", "separator-none", "separator-rule"}
     expected = [f"features.{name}.docx" for name in (*styles, *variants)]
     expected += [f"template.{name}.docx" for name in (*styles, *(v for v in variants if v not in about_attachments))]
-    expected += ["uncounted.default.docx", "annexes.restart.docx", "annexes.continue.docx"]
+    expected += ["uncounted.default.docx", "annexes.default.docx"]
     assert made == sorted(expected)
     checklist = CHECKLIST.read_text(encoding="utf-8")
-    assert all(name in checklist for name in (*variants, "uncounted.default.docx", "annexes.restart", "annexes.continue"))
+    assert all(name in checklist for name in (*variants, "uncounted.default.docx", "annexes.default"))
     assert all(parts((tmp_path / name).read_bytes())["word/document.xml"] for name in made)
 
 

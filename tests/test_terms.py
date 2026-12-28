@@ -43,9 +43,10 @@ def test_a_plain_term_reference_is_unchanged() -> None:
     assert "See Fee." in text('# A\n\n"Fee" {{def: fee}} means it.\n\nSee {{term: fee}}.\n')
 
 
-def test_an_empty_term_falls_back_to_the_validator() -> None:
-    output = text('# A\n\n"" {{def: late-fee}} means it.\n\nSee {{term: late-fee}}.\n')
-    assert "See Late Fee." in output
+def test_an_empty_term_defines_nothing() -> None:
+    result = render(FRONT + '# A\n\n"" {{def: late-fee}} means it.\n\nSee {{term: late-fee}}.\n', format="text")
+    assert "See [UNDEFINED: late-fee]." in result.output
+    assert "def-no-quoted-span" in {d.rule for d in result.diagnostics}
 
 
 def test_an_undefined_term_is_still_reported() -> None:
@@ -75,13 +76,10 @@ def test_a_term_reference_keeps_a_ref_to_a_subsection() -> None:
     assert output.count("Fee per 1.1") == 2
 
 
-def test_a_term_reference_in_a_textual_heading_and_in_the_body() -> None:
-    # The none scheme reads a heading as text before every target is known; the
-    # term text must not be fixed from that early pass.
-    body = '# Fee {{term: a}}\n\n"Fee per {{ref: h}}" {{def: a}}\n\n# H {#h}\n\n{{term: a}}\n'
+def test_a_term_reference_shows_a_heading_under_the_none_scheme() -> None:
+    body = '# Fee\n\n"Fee per {{ref: h}}" {{def: a}}\n\n# H {#h}\n\n{{term: a}}\n'
     output = render(FRONT + body, format="text", overrides={"numbering.scheme": "none"}).output
     assert output.rstrip().endswith("Fee per H")
-    assert "[BROKEN REF" not in output
 
 
 def test_a_term_reference_shows_the_placeholder_as_the_definition_does() -> None:
@@ -106,11 +104,13 @@ def test_a_term_with_a_ref_adds_no_duplicate_diagnostics() -> None:
     assert sum(d.rule == "path-not-relative" for d in diagnostics) == 1
 
 
-def test_a_term_that_holds_a_definition_does_not_take_its_anchor() -> None:
+def test_a_definition_in_nested_marks_defines_only_the_inner_term() -> None:
     body = '# A\n\nSee {{term: outer}}.\n\n"Outer "Inner" {{def: inner}}" {{def: outer}}\n\n{{term: inner}}\n'
-    html = render(FRONT + body, format="html").output
-    assert html.count('id="def:inner"') == 1
-    assert html.count('id="def:outer"') == 1
+    result = render(FRONT + body, format="html")
+    assert result.output.count('id="def:inner"') == 1
+    # Marks nested in marks: the outer directive has no quoted span (§7.2), and the diagnostic says so.
+    assert 'id="def:outer"' not in result.output
+    assert "def-no-quoted-span" in {d.rule for d in result.diagnostics}
 
 
 # -- Terms that refer to themselves or to each other -----------------------------
@@ -133,7 +133,7 @@ def test_a_term_inside_its_own_definition_shows_its_id() -> None:
     output = text(SELF)
     # At the definition and at a reference alike: the inner reference shows
     # the id (its label when it has one), and goes no further.
-    assert "Self Self s means it." in output
+    assert '"Self Self s" means it.' in output
     assert "See Self s and the label." in output
 
 

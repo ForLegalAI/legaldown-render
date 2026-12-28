@@ -1,5 +1,5 @@
 """Style validation and the style loader's edge cases: an empty placeholder
-blank falls back to ``[TBD: id]`` (§13.5 rule 6), ``extends`` cycles are found
+blank falls back to ``[TBD: id]`` (§13.5), ``extends`` cycles are found
 on resolved paths, ``--print-style`` is self-contained, ``version`` and
 ``extends`` cannot be overridden, a YAML error in a ``--set`` value is
 reported, and the ``{field}`` placeholders of every text template are checked
@@ -17,7 +17,7 @@ from conftest import FRONT, run_cli_text
 from legaldown_render import RenderOptions, StyleError, builtin_styles, dump_style, load_style, render
 from legaldown_render.style import parse_override
 
-DOC = "---\nlegaldown: '0.2'\ntitle: T\n---\n\n# One {#one}\n\nAmount {{placeholder: fee}} and {{ref: one}}.\n"
+DOC = "---\nlegaldown: '0.3'\ntitle: T\n---\n\n# One {#one}\n\nAmount {{placeholder: fee}} and {{ref: one}}.\n"
 
 
 # -- An empty or invisible blank (§13.5) -----------------------------------------
@@ -25,7 +25,7 @@ DOC = "---\nlegaldown: '0.2'\ntitle: T\n---\n\n# One {#one}\n\nAmount {{placehol
 @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
 @pytest.mark.parametrize("fmt", ["html", "text"])
 def test_an_empty_blank_falls_back_to_tbd(blank: str, fmt: str) -> None:
-    """§13.5 rule 6: no visual blank means ``[TBD: id]``."""
+    """§13.5: no visual blank means ``[TBD: id]``."""
     result = render(DOC, RenderOptions(format=fmt, overrides={"placeholders.blank": blank}))
     assert "[TBD: fee]" in result.output
 
@@ -197,7 +197,7 @@ def _problems(overrides: dict[str, object]) -> list[str]:
 
 
 def test_labels_condition_must_show_the_condition() -> None:
-    """§15.8: a conditional unit's condition MUST be shown."""
+    """§T8: a conditional unit's condition MUST be shown."""
     problems = _problems({"labels.condition": "Conditional"})
     assert any(p.startswith("labels.condition:") and "{condition}" in p for p in problems)
 
@@ -214,7 +214,6 @@ def test_a_typo_in_a_field_is_named() -> None:
 
 @pytest.mark.parametrize(("setting", "value"), [
     ("labels.condition", "Only if {condition} {n}"),
-    ("labels.attachment_file", "{condition}"),
     ("references.format", "{n}{designation}"),
     ("numbering.levels", [{"label": "{n}", "ref": "{path}"}]),
     ("numbering.levels", [{"label": "{section}", "ref": "{n}"}]),
@@ -239,8 +238,6 @@ def test_the_problem_names_the_level() -> None:
     ("labels.condition", "{condition}"),
     ("labels.condition", "Only if: {condition} (see {condition})"),
     ("labels.condition", "[{condition}] {x y} { } {} {1} {{ }} {-n}"),
-    ("labels.attachment_file", "no field at all"),
-    ("labels.attachment_file", "{file}"),
     ("labels.drafting_note", "Note {1} {} {a b}"),
     ("labels.colon", ""),
     ("references.format", "Section {designation}"),
@@ -258,10 +255,10 @@ def test_valid_templates_are_accepted(setting: str, value: object) -> None:
 
 def test_an_empty_condition_label_keeps_its_render_time_fallback() -> None:
     """The resolver shows the bare condition for an empty ``labels.condition``
-    (§15.8 is met), so the style is not refused."""
+    (§T8 is met), so the style is not refused."""
     style = load_style("default", overrides={"labels.condition": ""})
     assert style.labels.condition == ""
-    doc = "---\nlegaldown: '0.2'\ntitle: T\n---\n\n# One {#one when=forum:courts}\n\nText.\n"
+    doc = "---\nlegaldown: '0.3'\ntitle: T\n---\n\n# One {#one when=forum:courts}\n\nText.\n"
     assert "forum:courts" in render(doc, RenderOptions(format="text", overrides={"labels.condition": ""})).output
 
 
@@ -336,7 +333,7 @@ def test_a_plain_label_may_contain_braced_words() -> None:
 
 def test_the_labels_that_substitute_still_check_their_fields() -> None:
     assert _problems({"labels.condition": "{condtion}"})
-    assert _problems({"labels.attachment_file": "{fil}"})
+    assert _problems({"labels.condition_is": "{question} {anwser}"})
 
 
 # -- Values that reach the stylesheet --------------------------------------------
