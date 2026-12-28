@@ -93,6 +93,12 @@ class Enumeration:
     #: ``enumerate`` applies ``levels`` as for unordered lists.
     ordered: Literal["renumber", "enumerate"] = "renumber"
 
+    @property
+    def levels_used(self) -> bool:
+        """Whether ``levels`` format anything: where no list is enumerated but one that a reference needs, that one takes
+        the default formats."""
+        return self.enabled or self.ordered == "enumerate"
+
 
 @dataclass(frozen=True, slots=True)
 class Paragraphs:
@@ -643,7 +649,7 @@ def template_settings(style: Style) -> Iterator[tuple[str, str, TemplateFields]]
     paragraph's unless ``paragraphs.numbered``. Their fields are still checked
     for typos."""
     numbered = style.numbering.scheme != "none"
-    enumerated = style.enumeration.enabled or style.enumeration.ordered == "enumerate"
+    enumerated = style.enumeration.levels_used
     for name, kind_label, kind_ref, in_use in (
         ("numbering", HEADING_LABEL, HEADING_REF, numbered),
         ("enumeration", ITEM_LABEL, ITEM_REF, enumerated),

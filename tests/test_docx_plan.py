@@ -2641,3 +2641,9 @@ def test_the_random_documents_reach_every_kind_of_cover() -> None:
                 switches += any(isinstance(s, FieldSeg) and s.suppress_text for s in reference.segments)
     assert {"F", "FF", "FFF", "FFFF", "FLF", "FLFL", "FLFLF"} <= shapes
     assert inexact > 0 and switches > 0
+
+
+def test_a_percent_in_item_formats_that_are_not_used_is_no_style_error() -> None:
+    unused = {"enumeration.enabled": False, "enumeration.levels": [{"counter": "decimal", "label": "%{n}", "ref": "({n})"}]}
+    assert docx_style_errors(load_style(overrides=unused)) == []
+    assert docx_style_errors(load_style(overrides={**unused, "enumeration.ordered": "enumerate"}))

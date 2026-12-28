@@ -295,7 +295,8 @@ def docx_style_errors(style: Style) -> list[str]:
     templates: list[tuple[str, LevelFormat]] = []
     if formats.headings:
         templates += [(f"numbering.levels[{i}]", f) for i, f in enumerate(style.numbering.levels[:5])]
-    templates += [(f"enumeration.levels[{i}]", f) for i, f in enumerate(style.enumeration.levels)]
+    if style.enumeration.levels_used:
+        templates += [(f"enumeration.levels[{i}]", f) for i, f in enumerate(style.enumeration.levels)]
     if formats.paragraphs is not None:
         templates.append(("paragraphs.format", formats.paragraphs))
     for path, level in templates:

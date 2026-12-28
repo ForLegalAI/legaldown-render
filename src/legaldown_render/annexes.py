@@ -67,6 +67,11 @@ class AnnexReader:
             self.texts[path] = None if text is None else self._within(path, text)
         return self.texts[path]
 
+    def read(self) -> None:
+        """Ask for every file now, in the order the attachments are declared."""
+        for path in self._declared:
+            self(path)
+
     def find(self, path: str) -> str:
         """What the validator is told of the file at *path*: ``there``, ``missing``, or ``outside`` for one that is not
         looked for."""

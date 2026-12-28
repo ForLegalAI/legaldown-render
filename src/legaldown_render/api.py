@@ -324,6 +324,7 @@ def _assemble(source: str, answers: Mapping[str, Any], filename: str,
     or the template needs files that are not read (includes,
     translations, and LegalDown attachments without *resolve*; §T8)."""
     reader = AnnexReader(resolve, _parse(source, filename))
+    reader.read()  # what the caller's reader raises is no fault of the document
     try:
         template = parse_template(source, resolve=reader)
     except (FrontmatterError, ValueError, yaml.YAMLError) as error:

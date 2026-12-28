@@ -103,7 +103,7 @@ def formats_of(style: Style) -> NumberingFormats:
     """The numbering formats *style* gives (``RenderTree.formats``): those the resolver writes labels and
     designations with, and the DOCX planner builds its numbering from."""
     enumeration = style.enumeration
-    if not enumeration.enabled and enumeration.ordered == "renumber":
+    if not enumeration.levels_used:
         # Only a list that a reference needs is enumerated, in the default formats (§13.2).
         enumeration = Enumeration()
     return NumberingFormats(

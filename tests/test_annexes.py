@@ -857,3 +857,15 @@ def test_a_marker_directly_after_a_definition_before_the_first_heading_of_an_att
     source = "---\ntitle: T\nattachments: [{id: x, title: X, file: x.lgd}]\n---\n\n# One\n\n{{ref: fx}} {{attach: x}} {{term: fee}}\n"
     result = render(source, format="text", resolve={"x.lgd": '"Fee" {{def: fee}} {#fx}\n'}.get, overrides={"paragraphs.numbered": True})
     assert "1 (X)" in result.output and "{#fx}" not in result.output and result.ok
+
+
+@pytest.mark.parametrize("answers", [None, {"q": True}])
+def test_what_the_reader_raises_is_not_taken_for_a_fault_of_the_document(answers: dict[str, bool] | None) -> None:
+    def broken(path: str) -> str:
+        raise ValueError("store id malformed")
+
+    source = ("---\ntitle: T\nquestions:\n  q:\n    type: boolean\nattachments: [{id: x, title: X, file: x.lgd}]\n---\n\n"
+              "# One {when=q}\n\n{{attach: x}}\n")
+    with pytest.raises(ValueError, match="store id malformed") as raised:
+        render(source, resolve=broken, answers=answers)
+    assert not isinstance(raised.value, DocumentError)
