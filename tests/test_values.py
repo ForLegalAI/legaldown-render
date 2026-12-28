@@ -325,3 +325,14 @@ def test_a_code_that_is_not_recognized_stands_after_the_amount_as_written() -> N
 
 def test_a_currency_without_minor_units_takes_no_decimals() -> None:
     assert formatter("en", money="code").money("5", "XAU") == "XAU\xa05"
+
+
+@pytest.mark.parametrize(("language", "shown"), [
+    ("de-CZ", "1. Juni 2026 1.000,00\xa0€"), ("en-EU", "June 1, 2026 €1,000.00"), ("zh-Hant-XX", "2026年6月1日 €1,000.00"),
+    ("cs-x-foo", "1. června 2026 1\xa0000,00\xa0€"), ("xx-CZ", "2026-06-01 1000 EUR"),
+])
+def test_a_region_without_formats_keeps_those_of_the_language(language: str, shown: str) -> None:
+    source = f"---\ntitle: T\nlanguage: {language}\n---\n\n# A\n\n{{{{date: 2026-06-01}}}} {{{{money: 1000 EUR}}}}\n"
+    result = render(source, format="text")
+    assert result.output.splitlines()[-1] == shown
+    assert ("render-locale-fallback" in {d.rule for d in result.diagnostics}) is (language == "xx-CZ")

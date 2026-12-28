@@ -34,7 +34,7 @@ from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes, wit
 from .build import build_tree, normalize_source
 from .diagnostics import by_line, key_line, located, record, repeats
 from .errors import DocumentError, OptionsError, RenderRefused, StyleError
-from .resolve import Formatter, parse_locale, resolve_tree, same_language
+from .resolve import Formatter, language_locale, parse_locale, resolve_tree, same_language
 from .resolve.docx_plan import plan_docx
 from .style import Style, load_style
 from .style.docx import DocxSettings, docx_settings
@@ -389,7 +389,7 @@ def _resolve(document: Document, result: ValidationResult, style: Style,
                       "it is not used, and values are formatted for the document's language."))
         locale = None
     if locale is None:
-        locale = parse_locale(tree.language)  # English for a document that declares none, as for its labels
+        locale = language_locale(tree.language)  # English for a document that declares none, as for its labels
         if locale is None:
             diagnostics.append(_locale_finding(
                 document, f"There are no formats for the document's language, '{printable(language)}': dates, amounts and "

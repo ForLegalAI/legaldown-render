@@ -67,6 +67,14 @@ def parse_locale(tag: str) -> Locale | None:
         return None
 
 
+def language_locale(language: str) -> Locale | None:
+    """The Babel locale for a document's *language*, without the script or region that Babel does not know with it:
+    ``de-CZ`` is German, ``zh-Hant-XX`` Chinese in traditional characters. None for a language there are no formats of."""
+    parts = re.split(r"[-_]", language)
+    tries = ([language], parts[:2], parts[:1])
+    return next((found for each in tries if (found := parse_locale("-".join(each))) is not None), None)
+
+
 @contextmanager
 def _exact(value: str) -> Iterator[None]:
     """A decimal context in which the amount *value* is never rounded (§10.3).
