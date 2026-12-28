@@ -127,6 +127,6 @@ def test_a_finding_about_an_answer_names_the_answers_file_as_given(
         (tmp_path / name).write_text(content, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert main(["docs/t.lgd", "--answers", "ans/wrong.yaml"]) == 1
-    assert capsys.readouterr().err.startswith(f"{Path('ans/wrong.yaml')}:1: error: [answer-invalid]")
+    assert capsys.readouterr().err.startswith("ans/wrong.yaml:1: error: [answer-invalid]")
     assert main(["docs/t.lgd", "--answers", "ans/none.yaml"]) == 1
     assert "docs" in capsys.readouterr().err.split("[answer-missing]")[0]
