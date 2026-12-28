@@ -407,10 +407,17 @@ def test_a_reader_is_not_asked_for_a_path_that_may_leave_the_directory(path: str
     assert not asked
 
 
-@pytest.mark.parametrize("path", ["./a:b.lgd", "sub\\\\x.lgd", "sub\\\\x.legaldown", "C:/x.lgd"])
+@pytest.mark.parametrize("path", ["sub\\\\x.lgd", "sub\\\\x.legaldown", "C:/x.lgd"])
 def test_a_path_that_is_not_relative_is_an_error(path: str) -> None:
     result = render(front(("a", "A", f'"{path}"')) + "# One\n", format="text", resolve=lambda name: "## P\n")
     assert "[NOT PROCESSED: attachment " in result.output and "1. P" not in result.output and not result.ok
+
+
+def test_a_valid_path_that_the_reader_is_not_asked_for_is_a_file_not_read() -> None:
+    """``./a:b.lgd`` is relative (§2.3); normalized, as a reader is asked, it begins as a URI does."""
+    result = render(front(("a", "A", "./a:b.lgd")) + "# One\n", format="text", resolve=lambda name: "## P\n")
+    assert "[NOT PROCESSED: attachment ./a:b.lgd]" in result.output and result.ok
+    assert [d.level for d in result.diagnostics if d.rule == "check-not-performed"] == ["warning"]
 
 
 @pytest.mark.parametrize("path", ["X.LGD", "sub/x.legaldown"])
@@ -843,7 +850,8 @@ def test_a_file_that_two_attachments_of_one_line_name_is_the_first_ones(include:
 @pytest.mark.parametrize("title", ["", ", title: '  '"])
 def test_a_reference_into_an_attachment_without_a_title_shows_its_id(title: str) -> None:
     source = f"---\ntitle: T\nattachments: [{{id: annex-a, file: x.lgd{title}}}]\n---\n\n# One\n\n{{{{ref: h}}}}\n"
-    assert "1 (annex-a)" in render(source, format="text", resolve={"x.lgd": "## H {#h}\n\nheld\n"}.get).output
+    output = render(source, format="text", resolve={"x.lgd": "## H {#h}\n\nheld\n"}.get).output
+    assert "1 (annex-a)" in output and "\nannex-a\n" in output  # the heading too
 
 
 def test_an_identifier_that_the_validator_only_suggests_is_not_reported() -> None:

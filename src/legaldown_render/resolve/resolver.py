@@ -45,9 +45,8 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import accumulate
 from typing import Any, NamedTuple, TypeVar
-from urllib.parse import unquote
 
-from legaldown import Diagnostic, Document, Party, Representative, ValidationResult
+from legaldown import Attachment, Diagnostic, Document, Party, Representative, ValidationResult
 from legaldown.grammar import (
     ALWAYS,
     DECISION_TYPES,
@@ -983,17 +982,14 @@ class Resolver:
                 image = replace(inline, src=rebased(src, self._directory),
                                 children=self._resolve_inlines(_attribute_text(children, marks)),
                                 title=self._resolve_inlines(_attribute_text(title, marks)))
-                # markdown-it has percent-encoded the path ("C:\\x" reads
-                # "C:%5Cx"); it is read as the URL it is, and shown as written.
                 # Without a path there is no picture: <img src=""> would request the page itself.
-                if is_empty_path(src) or self._reference("Image path", src, url=True, shown=unquote(src),
-                                                         effect="The image is not shown."):
+                if is_empty_path(src) or self._reference("Image path", src, effect="The image is not shown."):
                     # §2.3: an image path is relative and within the document
                     # root, so a remote, absolute or outside image is never
                     # fetched or embedded. Its alt text stands in (§8.7).
-                    self._not_rendered(f"the image '{printable(unquote(src))}' is not shown; its alt text stands in its place"
+                    self._not_rendered(f"the image '{printable(src)}' is not shown; its alt text stands in its place"
                                        if plain_text(image.children).strip() else
-                                       f"the image '{printable(unquote(src))}' is not shown, and has no alt text")
+                                       f"the image '{printable(src)}' is not shown, and has no alt text")
                     return image_text(replace(image, src=src))
                 return image
             case _:
@@ -1095,11 +1091,7 @@ class Resolver:
     def _shown_title(self, attachment: int | None) -> str:
         """The title of a part of the document as a reference into it shows it, on one line."""
         key: tuple[Any, ...] = ("title",) if attachment is None else ("attachments", attachment, "title")
-        if attachment is None:
-            source = self.tree.title
-        else:
-            declared = self.metadata.attachments[attachment]
-            source = plain_inlines(declared.title if declared.title.strip() else declared.id)
+        source = self.tree.title if attachment is None else plain_inlines(_title(self.metadata.attachments[attachment]))
         with self._at(self.key_line(*key)):
             title = " ".join(plain_text(self._frontmatter_inlines(source)).split())
             if len(title) > _MAX_SHOWN_TEXT and len(self.scopes) > 1:
@@ -1393,7 +1385,7 @@ class Resolver:
         and the name of its file, unless the style omits those."""
         parts: list[tuple[int, AttachmentPart]] = []
         for index, attachment in enumerate(self.metadata.attachments):
-            name = printable(attachment.title or attachment.id)
+            name = printable(_title(attachment))
             legaldown = index in self.annexes.drawn or index in self.annexes.unread
             with self._at(self.key_line("attachments", index, "file")):
                 if index in self.annexes.unread:
@@ -1412,7 +1404,7 @@ class Resolver:
             self.attachment_anchors[index] = anchor
             parts.append((index, AttachmentPart(
                 id=attachment.id,
-                title=plain_inlines(attachment.title or attachment.id),
+                title=plain_inlines(_title(attachment)),
                 file="" if legaldown else re.split(r"[/\\]", attachment.file.rstrip("/\\"))[-1],
                 anchor=anchor,
                 condition_label=self._condition(attachment.when),
@@ -1456,39 +1448,34 @@ class Resolver:
         """Report content of the document that is not in the output (§17.2)."""
         self._warn("content-not-rendered", message)
 
-    def _reference(self, label: str, path: str, *, effect: str, url: bool = False,
-                   shown: str | None = None) -> bool:
+    def _reference(self, label: str, path: str, *, effect: str) -> bool:
         """Check *path*, a file reference of the document (§2.3; *label* says
         which, e.g. "Include path"): True if it is not relative or leaves the
         document root, which is reported as the Error ``path-not-relative``
         or ``path-outside-root`` (§16.2), with *effect* saying what the renderer
-        does instead (it never reads the file). *url* says the path is read as
-        a URL (see :func:`~legaldown_render.urls.file_reference_problem`);
-        *shown* is the path as the document wrote it, if that is not *path*.
+        does instead (it never reads the file).
 
         A report is left out when the validator made it already
         (:func:`~legaldown_render.diagnostics.covered_by`: its report of the
         path, at any line); one this resolver made is kept once, at the lowest
         line (:func:`~legaldown_render.diagnostics.record`). The
-        validator quotes the path in its message as '<path>', as written (and
-        an image's as it reads percent-decoded); matching the quoted form keeps
+        validator quotes the path in its message as '<path>', as written; matching the quoted form keeps
         a path that is a prefix of another ("/a" and "/ab") from being counted
         as already reported."""
         base = self.base
         if base is not None and self._directory:
             base = f"{base}/{self._directory}" if base != "." else self._directory
-        problem = file_reference_problem(path, base=base, url=url)
+        problem = file_reference_problem(path, base=base)
         if problem is None:
             return False
-        shown = path if shown is None else shown
         if problem == "not-relative":
             rule, what = "path-not-relative", ("is not relative (§2.3): file references are relative paths "
                                                "with no URI scheme.")
         else:
             rule, what = "path-outside-root", ("is outside the document root (§2.3): a file reference may "
                                                "not leave the root.")
-        diagnostic = self._found(rule, "error", f"{label} '{printable(shown)}' {what} {effect}")
-        if not covered_by(diagnostic, shown, self.result.diagnostics):
+        diagnostic = self._found(rule, "error", f"{label} '{printable(path)}' {what} {effect}")
+        if not covered_by(diagnostic, path, self.result.diagnostics):
             record(diagnostic, self.diagnostics)
         return True
 
@@ -1559,6 +1546,11 @@ def _is_include(block: Block) -> bool:
     return isinstance(block, Paragraph) and any(
         isinstance(inline, DirectiveSource) and inline.directive.name == "include" and not inline.directive.malformed
         for inline in block.inlines)
+
+
+def _title(attachment: Attachment) -> str:
+    """The title of *attachment*, or its id where it has none (the Error ``metadata-field-missing``)."""
+    return attachment.title if attachment.title.strip() else attachment.id
 
 
 def _section_unit(index: int) -> str:

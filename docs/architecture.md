@@ -571,8 +571,8 @@ out when the validator reported the same path at the same line, or at none (`dia
   `relpath` of the directory of `document_path` to the root, `/`-separated; the document at the
   root when it has no path, as text given to `render()` and standard input are); a document
   outside the root, or on another Windows drive, is an `OptionsError`, since the boundary would
-  mean nothing. A backslash anywhere makes a path `not-relative` (it works on one operating system only), `..` with trailing dots and spaces is `..` and `.` with trailing spaces is `.`, a control character (NUL included) makes the path `not-relative`, and percent-encoding is
-  decoded once, only for what is used as a URL (an image's `src`): `%2e%2e` is `..` there, and a directory name in a frontmatter or include path. The
+  mean nothing. A backslash anywhere makes a path `not-relative` (it works on one operating system only), `..` with trailing dots and spaces is `..` and `.` with trailing spaces is `.`, a control character (NUL included) makes the path `not-relative`, and a path is read
+  as written: `%2e%2e` is a directory name. The HTML writer percent-encodes an image's (`urls.file_address`), so that it names the same file (§13.6). The
   writers' image check is a second line. Markdown links are not file references (§8.7): they stay
   governed by the allow-list above, since the renderer reads nothing at their targets.
 - The only files read are the document, the style template, and the answers

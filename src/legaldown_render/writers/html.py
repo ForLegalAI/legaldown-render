@@ -63,7 +63,7 @@ from ..tree import (
     plain_text,
     tree_anchors,
 )
-from ..urls import displayed_url, is_link_target, is_relative_path
+from ..urls import displayed_url, file_address, is_link_target, is_relative_path
 
 __all__ = ["HtmlWriter", "check_id_prefix", "check_scope", "stylesheet"]
 
@@ -394,7 +394,7 @@ class HtmlWriter:
                     return self.inlines(image_text(inline))
                 alt = plain_text(children)
                 title_attr = f' title="{_attr(plain_text(title))}"' if title else ""
-                return f'<img src="{_attr(src)}" alt="{_attr(alt)}"{title_attr}>'
+                return f'<img src="{_attr(file_address(src))}" alt="{_attr(alt)}"{title_attr}>'
             case CrossRef(text=text, target=target):
                 if not target or self._in_link:
                     return f'<span class="ld-ref">{_text(text)}</span>'

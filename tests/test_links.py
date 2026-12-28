@@ -3,6 +3,8 @@
 reported."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import FRONT, html, text
 
@@ -61,8 +63,8 @@ def test_a_relative_image_is_an_image(path: str) -> None:
 
 
 def test_a_disguised_scheme_is_still_a_scheme() -> None:
-    # WHATWG ignores tabs and newlines, and a percent-encoded backslash is a backslash.
-    for path in ("ht\ttps://example.com/p.png", "%5Chost%5Cp.png", "%5C%5Chost%5Cp.png"):
+    # WHATWG ignores tabs and newlines.
+    for path in ("ht\ttps://example.com/p.png", "java\tscript:x"):
         result = render(FRONT + f"# A\n\n![alt](<{path}>)\n", format="html")
         assert "<img" not in result.output, path
         assert [d.rule for d in result.diagnostics if d.rule == "path-not-relative"], path
@@ -134,7 +136,7 @@ def test_the_not_relative_message_is_generic(path: str) -> None:
     assert "<img" not in result.output
 
 
-@pytest.mark.parametrize("empty", ["", "  ", "%20"])
+@pytest.mark.parametrize("empty", ["", "  "])
 def test_an_image_with_no_path_is_its_alt_text(empty: str) -> None:
     for fmt in ("html", "text"):
         result = render(FRONT + f"# A\n\nBefore ![the logo](<{empty}>) after.\n", format=fmt)
@@ -145,7 +147,7 @@ def test_an_image_with_no_path_is_its_alt_text(empty: str) -> None:
 
 
 def test_an_image_that_cannot_be_shown_and_has_no_alt_text_is_a_marker() -> None:
-    body = "# A\n\nBefore ![](img/a%20b.png) after.\n"
+    body = "# A\n\nBefore ![](<img/a b.png>) after.\n"
     assert '<img src="img/a%20b.png" alt="">' in html(body)
     shown = render(FRONT + body, format="text")
     assert "Before [NOT PROCESSED: image img/a b.png] after." in shown.output
@@ -323,3 +325,12 @@ def test_an_address_that_raw_html_breaks_is_no_link(source: str, shown: str) -> 
 def test_raw_html_in_the_text_of_a_link_and_brackets_around_it() -> None:
     page = render("---\ntitle: T\n---\n\n# A\n\n[a <b>](https://e.com/<i>) and `[c](d)` and [d] (e)\n", format="html").output
     assert '<a href="https://e.com/%3Ci%3E">a &lt;b&gt;</a>' in page and "<code>[c](d)</code>" in page and "[d] (e)" in page
+
+
+def test_the_address_of_an_image_names_the_file_as_written() -> None:
+    """§2.3: ``%20`` is not read as a space. §13.6: the address is percent-encoded."""
+    images = "![a](a%20b.png) ![b](<a b.png>) ![c](<a#b?c.png>) ![d](<\u010d&amp;d.png>) ![e](%2e%2e/x.png) ![f](%20)"
+    page = html(f"# A\n\n{images} [l](<https://e.com/a b%20c>)\n")
+    assert re.findall(r'src="([^"]*)"', page) == [
+        "a%2520b.png", "a%20b.png", "a%23b%3Fc.png", "%C4%8D&amp;d.png", "%252e%252e/x.png", "%2520"]
+    assert 'href="https://e.com/a%20b%20c"' in page

@@ -21,7 +21,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Literal
-from urllib.parse import unquote
 
 from legaldown.syntax import Directive
 
@@ -123,6 +122,7 @@ class Link:
 
 @dataclass(frozen=True, slots=True)
 class Image:
+    #: The path of the file as written (§2.3), not percent-encoded: ``urls.file_address`` makes the address.
     src: str
     #: The alt text, which may hold directives like any other text.
     children: tuple[Inline, ...]
@@ -889,7 +889,7 @@ def image_text(image: Image) -> tuple[Inline, ...]:
     """What stands for *image* in a format that shows none (§8.7): its alt text, else a marker with its path."""
     if plain_text(image.children).strip():
         return image.children
-    path = unquote(image.src).strip()
+    path = image.src.strip()
     return (FailureMarker(f"[NOT PROCESSED: image {path}]" if path else "[NOT PROCESSED: image]"),)
 
 

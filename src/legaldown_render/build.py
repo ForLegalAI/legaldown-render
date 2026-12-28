@@ -62,6 +62,7 @@ from legaldown.syntax import (
 )
 from legaldown.syntax import Inline as ScannedText
 from markdown_it import MarkdownIt
+from markdown_it.common.normalize_url import normalizeLink
 from markdown_it.tree import SyntaxTreeNode
 
 from .diagnostics import FileLine
@@ -196,6 +197,9 @@ class _Builder:
         # writers show a link that §8.7 does not allow as its text
         # (`urls.LINK_SCHEMES`), which is the safety markdown-it was for.
         self.md.validateLink = lambda url: True
+        # An address is percent-encoded, but an image's is the name of a file, read as written (§2.3): markdown-it's
+        # encoding would make ``a%20b.png`` and ``<a b.png>`` one. It is left to `_inline`.
+        self.md.normalizeLink = lambda url: url
         self.protected: list[_Protected] = []
         # The markers the validator placed, by (section index or None for
         # the preamble, block index).
@@ -330,7 +334,7 @@ class _Builder:
             case "code_inline":
                 return [Code(self._restore(node.content))]
             case "link":
-                href = str(node.attrs.get("href", ""))
+                href = normalizeLink(str(node.attrs.get("href", "")))
                 return [Link(href, self._inline_children(node), self._title(node))]
             case "image":
                 src = str(node.attrs.get("src", ""))

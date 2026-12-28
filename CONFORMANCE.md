@@ -132,8 +132,7 @@ other Word-only assumption of the plan) is a manual checklist before each releas
   at. The renderer's own are listed in the order of their lines, after the validator's. With `answers`, the lines are those
   of the assembled document (§T8), not of the template file.
 - **File references (§2.3).** The validator reports `path-not-relative`. It is given no document root, so the renderer reports
-  `path-outside-root` itself, and `path-not-relative` for a path the validator reads differently (an image's source is a
-  URL to the renderer, read percent-decoded). It leaves its own report out when the validator names the same path, at any
+  `path-outside-root` itself, and `path-not-relative` for a path the validator reads differently. It leaves its own report out when the validator names the same path, at any
   line. The checks are lexical: no path is resolved against the file system, and no symbolic link is followed.
   The containment rule runs only where a root is set, as §2.3 says (it defines no default root): `--root DIR`, or
   `RenderOptions.document_root`. The root is the boundary, and the base of a path is the directory
@@ -145,12 +144,12 @@ other Word-only assumption of the plan) is a manual checklist before each releas
   spaces (`.. `, `...`) is `..`, and `.` followed by spaces is `.` (Windows reads them so);
   tabs and newlines inside a scheme, and spaces and control characters at either end, are ignored
   as a browser ignores them. A control character left inside a path (NUL, ESC, any other of Unicode
-  category Cc) makes it `path-not-relative`. Percent-encoding is
-  decoded once, only for an image's source: there `%2e%2e/` is `../`. A path in the frontmatter or an
-  `{{include:}}` is a file name, read as written, where `%2e%2e` is a directory with that name (but a reader is not asked
-  for an attachment whose path leaves the directory once decoded).
+  category Cc) makes it `path-not-relative`. A path is a file name, read as written: `%20` is not a space, and `%2e%2e` is a
+  directory with that name (but a reader is not asked for an attachment whose path leaves the directory once decoded). In
+  HTML, an image's is percent-encoded, so that it still names the same file (§13.6): `a%20b#1.png` is `a%2520b%231.png`.
   A relative file name with a colon before any `/` reads as a URI scheme (§2.3), so it is
-  `path-not-relative`: write `./report:v2.png`.
+  `path-not-relative`: write `./report:v2.png`. (A template with such a path cannot be rendered with `answers`:
+  legaldown 0.7.0 takes the file to be missing and refuses to assemble it.)
 - **Documents from others (§2.3).** `RenderOptions.untrusted` / `--untrusted` is the switch for a
   service that renders what its users send: it requires a document root (`OptionsError`, exit 2,
   without one; §2.3 says such a renderer SHOULD set one) and loads the style untrusted

@@ -30,7 +30,7 @@ from legaldown import (
     validate,
 )
 
-from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes
+from .annexes import Annexes, AnnexReader, annex_path, excess, read_annexes, without_unasked
 from .build import build_tree, normalize_source
 from .diagnostics import by_line, key_line, located, record, repeats
 from .errors import DocumentError, OptionsError, RenderRefused, StyleError
@@ -210,7 +210,7 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
         source, assembled, resolve = _assemble(source, options.answers, options.filename, resolve)
     document = _parse(source, options.filename)
     reader = AnnexReader(resolve, document)
-    result = validate(document, final=options.final, resolve=reader)
+    result = without_unasked(validate(document, final=options.final, resolve=reader), reader)
     annexes = read_annexes(document, result, reader)
     # The assembler gives the findings of the document it made too, which has just been validated.
     known = {_place(d) for d in result.diagnostics}
@@ -323,7 +323,7 @@ def _assemble(source: str, answers: Mapping[str, Any], filename: str,
     no output, or the answers do (``answer-invalid``, ``answer-missing``),
     or the template needs files that are not read (includes,
     translations, and LegalDown attachments without *resolve*; §T8)."""
-    reader = AnnexReader(resolve, _parse(source, filename))
+    reader = AnnexReader(resolve, _parse(source, filename), assembling=True)
     reader.read()  # what the caller's reader raises is no fault of the document
     try:
         template = parse_template(source, resolve=reader)
@@ -342,6 +342,8 @@ def _assemble(source: str, answers: Mapping[str, Any], filename: str,
                                                 "(§T7.2).")
     result = template.form(answers).assemble()
     diagnostics = _named(result.diagnostics, filename)
+    if reader.amended:  # it names the stand-in; what is not read, the validation of the assembled document says
+        diagnostics = [d for d in diagnostics if d.rule != "check-not-performed"]
     if not result.ok:
         errors = [d for d in diagnostics if d.level == "error"]
         raise RenderRefused(diagnostics, f"Assembly refused: {len(errors)} error(s) in the answers or "

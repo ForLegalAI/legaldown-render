@@ -123,8 +123,6 @@ def _kind_source(kind: str, path: str) -> tuple[str, str]:
 
 
 KINDS = ["include", "image", "attachment", "amends", "translation"]
-#: The kinds whose path is read as a URL.
-URL_KINDS = {"image"}
 
 
 def line_of(source: str, needle: str) -> int:
@@ -184,28 +182,23 @@ def test_each_kind_of_reference(kind: str, path: str, no_root: str | None, at_ro
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_encoded_traversal_is_read_as_a_url_only_where_it_is_one(kind: str, tmp_path: Path) -> None:
-    # A directory may be called "%2e%2e"; an image's path is a URL, in which it is "..".
-    path = "%2e%2e/%2e%2e/a.lgd"
-    expected = [(OUTSIDE, expected_line(kind, path))] if kind in URL_KINDS else []
-    assert reported(kind, path, tmp_path, "") == expected
-    assert reported(kind, path, tmp_path, None) == []
-    # Encoded separators too.
-    encoded = "..%2f..%2fa.lgd"
-    assert reported(kind, encoded, tmp_path, "") == ([(OUTSIDE, expected_line(kind, encoded))]
-                                                    if kind in URL_KINDS else [])
+def test_an_encoded_path_is_a_name_as_written(kind: str, tmp_path: Path) -> None:
+    # A directory may be called "%2e%2e" (§2.3), and the address of an image keeps it so (urls.file_address).
+    for path in ("%2e%2e/%2e%2e/a.lgd", "..%2f..%2fa.lgd"):
+        for where in ("", None):
+            assert reported(kind, path, tmp_path, where) == []
 
 
 @pytest.mark.parametrize("kind", ["include", "image"])
 def test_a_disguised_scheme_is_a_scheme(kind: str, tmp_path: Path) -> None:
-    for path in ("ht\ttps://x.example/a", "%68ttps://x.example/a" if kind in URL_KINDS else "https:%2f%2fx.example"):
+    for path in ("ht\ttps://x.example/a", "https:%2f%2fx.example"):
         assert [rule for rule, _ in reported(kind, path, tmp_path, None)] == [NOT_RELATIVE], path
 
 
 @pytest.mark.parametrize("kind", ["include", "image"])
 def test_a_path_with_a_control_character_is_not_relative(kind: str) -> None:
-    path = {"include": "a\x00b.lgd", "image": "..%00/x.png"}[kind]
-    source = _frontmatter("").replace("Body.", {"include": f"{{{{include: {path}}}}}", "image": f"![x]({path})"}[kind])
+    path = {"include": "a\x00b.lgd", "image": "a\x01b.png"}[kind]
+    source = _frontmatter("").replace("Body.", {"include": f"{{{{include: {path}}}}}", "image": f"![x](<{path}>)"}[kind])
     assert [rule for rule, _ in findings(render(source))] == [NOT_RELATIVE]
 
 
@@ -548,3 +541,22 @@ def test_not_relative_is_reported_without_a_root(tmp_path: Path, capsys: pytest.
 def test_root_is_in_the_help() -> None:
     done = run_cli_text("--help")
     assert "--root" in done.stdout and "DIR" in done.stdout
+
+
+@pytest.mark.parametrize("resolve", [None, lambda path: None], ids=["no reader", "a reader"])
+@pytest.mark.parametrize("other", ["", " ![O](other.png)"])
+def test_a_file_that_nobody_looked_for_is_not_missing(resolve, other: str) -> None:
+    """legaldown 0.7.0 says that ``./plan:v2.png`` does not exist (annexes.without_unasked)."""
+    source = ("---\ntitle: T\nattachments:\n  - id: s\n    title: S\n    file: ./a:b.pdf\n---\n\n# A\n\n{{attach: s}} ![P](./plan:v2.png)"
+              + other + "\n")
+    result = render(source, resolve=resolve, strict=True)
+    [said] = [d for d in result.diagnostics if d.rule == "check-not-performed"]
+    assert said.level == "info" and "'" not in said.message
+    assert said.message.startswith("not looked for: ") and "./plan:v2.png" in said.message and "./a:b.pdf" in said.message
+    assert 'src="./plan:v2.png"' in result.output
+
+
+def test_a_missing_attachment_file_and_an_image_without_a_path_stay_errors() -> None:
+    source = "---\ntitle: T\nattachments:\n  - id: s\n    title: S\n    file: ./s.lgd\n---\n\n# A\n\n{{attach: s}} ![P](<>)\n"
+    rules = {d.rule for d in render(source, resolve=lambda path: None).diagnostics if d.level == "error"}
+    assert rules == {"attachment-file-missing", "image-file-missing"}

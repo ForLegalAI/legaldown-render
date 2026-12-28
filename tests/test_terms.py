@@ -10,7 +10,7 @@ import re
 import pytest
 from conftest import FRONT, html, text
 
-from legaldown_render import render
+from legaldown_render import RenderRefused, render
 
 # -- The text of a term ----------------------------------------------------------
 
@@ -237,3 +237,21 @@ def test_a_definition_in_a_drafting_note_declares_nothing() -> None:
     page = render(f"---\ntitle: T\n---\n\n# A\n\n{note}\n{{{{term: dn}}}} and \"Real\" {{{{def: dn}}}}\n").output
     assert page.count('id="def:dn"') == 1 and '">Dn</dfn>' in page
     assert re.search(r'<dfn[^>]* id="def:dn"[^>]*>Real</dfn>', page) and re.search(r'<a [^>]*href="#def:dn">Real</a>', page)
+
+
+@pytest.mark.parametrize("file", ["old.lgd", "sub/old.legal.md", "../old.lgd", "old.pdf"])
+def test_an_amendment_template_is_assembled_without_the_document_it_amends(file: str) -> None:
+    source = (f"---\ntitle: T\namends:\n  title: O\n  file: {file}\nquestions:\n  q:\n    type: boolean\n---\n\n# A\n\n"
+              "x {when=q}\n\n{{term: b, label=B}}\n")
+    for resolve in (None, lambda path: None):
+        result = render(source, format="text", answers={"q": True}, resolve=resolve)
+        assert result.ok and ("B" if file.endswith("pdf") else "[NOT PROCESSED: term b]") in result.output
+        [said] = [d for d in result.diagnostics if d.rule == "check-not-performed"]
+        assert file in said.message and "unread" not in said.message
+
+
+def test_a_file_that_a_template_both_amends_and_includes_is_not_assembled() -> None:
+    source = ("---\ntitle: T\namends:\n  title: O\n  file: old.lgd\nquestions:\n  q:\n    type: boolean\n---\n\n# A\n\n"
+              "x {when=q}\n\n{{include: ./old.lgd}}\n")
+    with pytest.raises(RenderRefused):
+        render(source, answers={"q": True})

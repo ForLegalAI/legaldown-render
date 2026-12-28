@@ -33,7 +33,7 @@ def test_a_control_character_in_an_image_path_is_escaped_in_the_message() -> Non
     assert messages
     for message in messages:
         assert "\x1b" not in message and "\x07" not in message and "\n" not in message
-    assert any("\\x1b[2J\\x1b]0;pwned\\x07\\x0aerror: [x] forged\\u202e" in m for m in messages)
+    assert "%1b[2J" in messages[0]  # a path is quoted as it is written
 
 
 def test_a_control_character_in_a_link_is_escaped_in_the_message() -> None:

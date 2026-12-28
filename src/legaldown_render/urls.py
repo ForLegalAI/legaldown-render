@@ -74,7 +74,7 @@ def _escaped(c: str) -> str:
 def is_empty_path(path: str) -> bool:
     """True if *path* names nothing: empty, or only what a browser ignores. As
     an image's source it would request the page itself."""
-    return not _as_read(unquote(path))
+    return not _as_read(path)
 
 
 def file_reference_problem(path: str, *, base: str | None = None, url: bool = False) -> str | None:
@@ -100,10 +100,9 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
     characters and spaces at either end: a YAML block scalar ends in a newline)
     is ignored. A control character left inside the path (NUL, ESC, ...) is not
     a file name a renderer can name safely, and is ``not-relative``. *url*
-    says the path is consumed as a URL (an image's source, a link's target), where percent-encoding counts as the
-    character it encodes (``%2e%2e`` is ``..``, ``%2f`` a separator), once; a
-    path from frontmatter or an ``{{include:}}`` is a file name and is read as
-    written, in which ``%2e%2e`` is a directory with that name."""
+    says the path may be consumed as a URL (by a reader of attachment files), where percent-encoding counts as the
+    character it encodes (``%2e%2e`` is ``..``, ``%2f`` a separator), once; a path in a document is a file name and is
+    read as written, in which ``%2e%2e`` is a directory with that name."""
     read = _as_read(unquote(path) if url else path)
     if not read:
         return None
@@ -122,19 +121,23 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
     return None
 
 
-def rebased(url: str, directory: str) -> str:
-    """*url*, an image's source or a link in a file of *directory* (relative to the document's; "" for the document's
-    own), as the document it is shown in must write it: a relative path is put under *directory*. A URL with a scheme, an
-    absolute path, a ``#`` link and a query stay as they are, and so does everything where *directory* is empty."""
-    read = _as_read(url)
-    if not directory or not read or _SCHEME_RE.match(read) or read[0] in "/\\#?":
-        return url
-    return f"{quote(directory)}/{read}"
+def rebased(path: str, directory: str) -> str:
+    """*path*, an image's in a file of *directory* (relative to the document's; "" for the document's own), as the
+    document it is shown in must write it. One that is empty or not relative stays as it is."""
+    if not directory or is_empty_path(path) or not is_relative_path(path):
+        return path
+    return f"{directory}/{path}"
+
+
+def file_address(path: str) -> str:
+    """The address of the file *path* names, percent-encoded so that it still names that file (§13.6): ``a%20b#1.png`` is
+    ``a%2520b%231.png``."""
+    return quote(path, safe="/:@&=+$,;!~*'()", errors="replace")
 
 
 def is_relative_path(path: str) -> bool:
     """True if *path*, an image's, is a relative path (§2.3): see
-    :func:`file_reference_problem`, which also reads a path as a URL. A leading
+    :func:`file_reference_problem`. A leading
     ``../`` is relative here: it is the containment rule, with a document root
     configured, that keeps a path within it."""
-    return file_reference_problem(path, url=True) != "not-relative"
+    return file_reference_problem(path) != "not-relative"
