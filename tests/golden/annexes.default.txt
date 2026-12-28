@@ -1,19 +1,19 @@
 Hosting Agreement
 
-This Hosting Agreement (the Agreement) is between the Provider and the Client.
+This Hosting Agreement (the "Agreement") is between the Provider and the Client.
 
 1. Services
 
-The Services are priced in Schedule 1: Pricing, at the rates in Schedule 1: Pricing, 1 less the discount in Schedule 1: Pricing, 1.1(b). The Base Fee is due monthly. Schedule 1: Pricing and Schedule 1: Pricing, (a) apply.
+The "Services" are priced in Schedule 1: Pricing, at the rates in 1 (Schedule 1: Pricing) less the discount in 1.1(b) (Schedule 1: Pricing). The Base Fee is due monthly. (a) (Schedule 1: Pricing) applies.
 
 (a) hosting
 (b) support, see Schedule 3: Brochure
 
 1.1 Backup
 
-[Only if: backup] Backups are kept as Schedule 2: Daily Backup, 1 says.
+[Only if: backup] Backups are kept as 1 (Schedule 2: Daily Backup) says.
 
-[Only if: !backup] No backups are kept: Schedule 2: No Backup, 1.
+[Only if: !backup] No backups are kept: 1 (Schedule 2: No Backup).
 
 2. Term
 
@@ -25,14 +25,14 @@ Attachments
 
 Schedule 1: Pricing
 
-This Schedule sets the prices of the Services under Hosting Agreement, 1.
+This Schedule sets the prices of the Services under 1 (Hosting Agreement).
 
 (a) prices are in euro
 (b) prices exclude VAT
 
 1. Rates
 
-The Base Fee is the monthly fee for Hosting Agreement, 1(a), as published <schedules/price-list.html>.
+The "Base Fee" is the monthly fee for 1(a) (Hosting Agreement), as published <https://example.com/prices>.
 
 Rate chart
 
@@ -41,11 +41,11 @@ Rate chart
 (a) one year: none
 (b) two years:
     (i) five percent
-    (ii) see 1, 1.1(b)(i), (a) and Hosting Agreement, 2
+    (ii) see 1, 1.1(b)(i), (a) and 2 (Hosting Agreement)
 
 2. Term
 
-Rates are fixed for the time in Hosting Agreement, 2.
+Rates are fixed for the time in 2 (Hosting Agreement).
 
 ---
 
@@ -54,11 +54,11 @@ Schedule 2: Daily Backup
 
 1. Daily Backup
 
-A copy is made every night. The Base Fee covers it (Schedule 1: Pricing, 1).
+A copy is made every night. The Base Fee covers it (1 (Schedule 1: Pricing)).
 
 2. Restoring
 
-Data is restored on request, under 1 and Hosting Agreement, 1.1.
+Data is restored on request, under 1 and 1.1 (Hosting Agreement).
 
 ---
 
@@ -72,4 +72,4 @@ The Client keeps its own copies.
 ---
 
 Schedule 3: Brochure
-File: schedules/brochure.pdf
+brochure.pdf

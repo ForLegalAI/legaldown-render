@@ -32,13 +32,15 @@ def at(source: str, needle: str) -> int:
     return next(number for number, line in enumerate(source.split("\n"), 1) if needle in line)
 
 
-# One finding that the renderer reports, whatever the block it stands in: an
-# include is not processed (§17.5), a link's scheme is refused (§8.7). An image
-# path that is not relative (§2.3) is the validator's finding since 0.5.0, at the
-# image's own line (test_a_path_finding_is_the_validators_at_the_images_line).
+# Findings that the renderer reports, whatever the block they stand in: a file of an
+# include is not read, and a format without pictures shows an image without alt text as a marker
+# (``content-not-rendered``, §17.2). An image path that is not relative (§2.3) and a link's address
+# (§8.7) are the validator's findings, at their own lines
+# (test_a_path_finding_is_the_validators_at_the_images_line).
+RULE = "content-not-rendered"
 TRIGGERS = {
-    "render-not-processed": "{{include: part.lgd}}",
-    "render-link-refused": "[the link](ms-msdt:x)",
+    "include": ("{{include: part.lgd}}", ("html", "text")),
+    "image": ("![](part.png)", ("text",)),
 }
 IMAGE = "![the logo](/etc/passwd)"
 
@@ -46,7 +48,6 @@ IMAGE = "![the logo](/etc/passwd)"
 #: marks the line its finding is expected at.
 CONTAINERS = {
     "paragraph": ("# A\n\nFirst line FIRST\nsecond line\nthird MARK line\n", "FIRST"),
-    "heading": ("# Heading MARK FIRST\n\nText.\n", "FIRST"),
     "list item": ("# A\n\n- one\n- two FIRST MARK\n- three\n", "FIRST"),
     "item, second line": ("# A\n\n- one\n- two FIRST\n  continued MARK\n- three\n", "FIRST"),
     "nested item": ("# A\n\n- one\n  - nested FIRST MARK\n  - more\n- three\n", "FIRST"),
@@ -63,15 +64,16 @@ CONTAINERS = {
 }
 
 
-@pytest.mark.parametrize("rule", sorted(TRIGGERS))
+@pytest.mark.parametrize("trigger", sorted(TRIGGERS))
 @pytest.mark.parametrize("container", sorted(CONTAINERS))
-def test_a_finding_is_at_the_first_line_of_its_block(container: str, rule: str) -> None:
+def test_a_finding_is_at_the_first_line_of_its_block(container: str, trigger: str) -> None:
     body, first = CONTAINERS[container]
-    source = HEAD + "\nBefore.\n\n" + body.replace("MARK", TRIGGERS[rule])
+    written, formats = TRIGGERS[trigger]
+    source = HEAD + "\nBefore.\n\n" + body.replace("MARK", written)
     expected = at(source, first)
-    for fmt in ("html", "text"):
+    for fmt in formats:
         result = render(source, format=fmt)
-        assert lines_of(result, rule) == [expected], (container, fmt, result.diagnostics)
+        assert lines_of(result, RULE) == [expected], (container, fmt, result.diagnostics)
 
 
 @pytest.mark.parametrize("container", sorted(CONTAINERS))
@@ -85,70 +87,63 @@ def test_a_path_finding_is_the_validators_at_the_images_line(container: str) -> 
         assert lines_of(result, "path-not-relative") == [at(source, IMAGE)], (container, fmt, result.diagnostics)
 
 
+def test_a_links_finding_is_the_validators_at_the_links_line() -> None:
+    source = HEAD + "\n# A\n\nFirst line\n[the link](ms-msdt:x)\n"
+    assert lines_of(render(source), "link-address-invalid") == [at(source, "ms-msdt")]
+
+
 def test_a_finding_in_the_preamble_is_at_its_block() -> None:
     source = HEAD + "\nFirst preamble paragraph.\n\nSecond one\nhas a {{include: x.lgd}}.\n\n# A\n\nBody.\n"
-    assert lines_of(render(source), "render-not-processed") == [at(source, "Second one")]
+    assert lines_of(render(source), RULE) == [at(source, "Second one")]
 
 
 def test_a_finding_in_a_list_in_the_preamble_is_at_its_item() -> None:
     source = HEAD + "\n- one\n- two {{include: x.lgd}}\n\n# A\n"
-    assert lines_of(render(source), "render-not-processed") == [at(source, "- two")]
-
-
-def test_a_finding_in_a_section_title_is_at_its_heading() -> None:
-    source = HEAD + "\nText.\n\n## Second {{include: x.lgd}}\n\nBody.\n"
-    assert lines_of(render(source), "render-not-processed") == [at(source, "## Second")]
-
-
-def test_a_finding_in_a_heading_under_the_none_scheme_is_reported_once_at_its_heading() -> None:
-    # The `none` scheme reads each heading as text before the references are known.
-    source = HEAD + "\n# One\n\n## Second {{include: x.lgd}}\n\nSee {{ref: second}}.\n"
-    result = render(source, overrides={"numbering.scheme": "none"})
-    assert lines_of(result, "render-not-processed") == [at(source, "## Second")]
+    assert lines_of(render(source), RULE) == [at(source, "- two")]
 
 
 def test_a_heading_inside_a_list_item_has_its_items_line() -> None:
-    source = HEAD + "\n# A\n\n- one\n- ## two {{include: x.lgd}}\n"
-    assert lines_of(render(source), "render-not-processed") == [at(source, "- ## two")]
+    source = HEAD + "\n# A\n\n- one\n- ## two ![](x.png)\n"
+    assert lines_of(render(source, format="text"), RULE) == [at(source, "- ## two")]
 
 
 def test_each_block_has_its_own_line() -> None:
-    source = (HEAD + "\n# A\n\nOne [x](ms-msdt:one).\n\n- item [y](ms-msdt:two)\n\n> quote [z](ms-msdt:three)\n\n"
-              "| h [w](ms-msdt:four) |\n|---|\n| c |\n\n# B\n\nLast [v](ms-msdt:five).\n")
-    expected = [at(source, f"ms-msdt:{word}") for word in ("one", "two", "three", "four", "five")]
-    assert lines_of(render(source), "render-link-refused") == expected
+    source = (HEAD + "\n# A\n\nOne ![](one.png).\n\n- item ![](two.png)\n\n> quote ![](three.png)\n\n"
+              "| h ![](four.png) |\n|---|\n| c |\n\n# B\n\nLast ![](five.png).\n")
+    expected = [at(source, f"{word}.png") for word in ("one", "two", "three", "four", "five")]
+    assert lines_of(render(source, format="text"), RULE) == expected
 
 
 def test_a_table_is_at_its_header_row_whichever_cell_holds_the_finding() -> None:
     source = HEAD + "\n# A\n\n| a | b |\n|---|---|\n| x | y |\n| z | {{include: x.lgd}} |\n"
-    assert lines_of(render(source), "render-not-processed") == [at(source, "| a | b |")]
+    assert lines_of(render(source), RULE) == [at(source, "| a | b |")]
 
 
-# -- ref-not-enumerated, render-ref-ambiguous ------------------------------------------------
+# -- ref-not-enumerated, ref-ambiguous ------------------------------------------------
 
 
 def test_ref_not_enumerated_is_at_its_block() -> None:
-    source = (HEAD + "\n# A {#a}\n\n- first {#x}\n- second\n\nSee\nthe item {{ref: x}}.\n")
-    result = render(source, format="text", overrides={"enumeration.enabled": False})
+    source = HEAD + "\n# A {#a}\n\nText. {#x}\n\nSee\nthe paragraph {{ref: x}}.\n"
+    result = render(source, format="text")
     assert lines_of(result, "ref-not-enumerated") == [at(source, "See")]
 
 
 def test_ref_not_enumerated_in_a_list_item_is_at_the_item() -> None:
-    source = (HEAD + "\n# A {#a}\n\n- first {#x}\n- second\n  see {{ref: x}}\n- third\n")
-    result = render(source, format="text", overrides={"enumeration.enabled": False})
+    source = HEAD + "\n# A {#a}\n\nText. {#x}\n\n- first\n- second\n  see {{ref: x}}\n- third\n"
+    result = render(source, format="text")
     assert lines_of(result, "ref-not-enumerated") == [at(source, "- second")]
 
 
-def test_render_ref_ambiguous_is_at_its_block() -> None:
+def test_ref_ambiguous_is_at_its_block() -> None:
     source = HEAD + "\n# A\n\n- a {#x}\n\nPara.\n\n- b {#y}\n\n> Quoted\n> See {{ref: x}}.\n"
-    assert lines_of(render(source, format="text"), "render-ref-ambiguous") == [at(source, "> Quoted")]
+    assert lines_of(render(source, format="text"), "ref-ambiguous") == [at(source, "> Quoted")]
 
 
 def test_ref_findings_are_the_block_not_the_directive() -> None:
     # A {{ref:}} paragraph is lifted by the validator and written back, so the
     # renderer names its block's first line, not the line the directive is on.
     source = HEAD + "\n# A\n\n- a {#x}\n\nPara.\n\n- b {#y}\n\nFirst line\nof a paragraph, See {{ref: x}}.\n"
-    assert lines_of(render(source, format="text"), "render-ref-ambiguous") == [at(source, "First line")]
+    assert lines_of(render(source, format="text"), "ref-ambiguous") == [at(source, "First line")]
 
 
 # -- render-term-limit, render-term-too-long ----------------------------------------------
@@ -157,13 +152,12 @@ def test_ref_findings_are_the_block_not_the_directive() -> None:
 def _chain(n: int) -> str:
     defs = [f'"T{i} {{{{term: t{i + 1}}}}} {{{{term: t{i + 1}}}}}" {{{{def: t{i}}}}}' for i in range(n)]
     defs.append(f'"T{n}" {{{{def: t{n}}}}}')
-    return HEAD + "\n# About {{term: t0}}\n\nUsed: {{term: t0}}\n\n" + "\n\n".join(defs) + "\n"
+    return HEAD + "\n# About\n\nUsed: {{term: t0}}\n\n" + "\n\n".join(defs) + "\n"
 
 
 @pytest.mark.parametrize("scheme", ["decimal", "none"])
 def test_a_term_that_is_too_long_is_reported_at_its_definition(scheme: str) -> None:
-    # The text is worked out at the definition (for a heading under `none`, too),
-    # whichever reference asks for it first: t0 is used in the title and in the body.
+    # The text is worked out at the definition, whichever reference asks for it first.
     source = _chain(14)
     result = render(source, format="text", overrides={"numbering.scheme": scheme})
     found = [d for d in result.diagnostics if d.rule == "render-term-too-long"]
@@ -195,12 +189,12 @@ def test_a_duration_with_no_pattern_in_the_locale_is_at_its_block(monkeypatch: p
     real = values._unit_patterns
     monkeypatch.setattr(values, "_unit_patterns",
                         lambda locale, unit, length: {} if locale.language == "cs" else real(locale, unit, length))
-    source = ("---\ntitle: T\nlanguage: cs\n---\n\n# Lhůty\n\nPrvní\n\n- druhá {{duration: 5, unit=D}}\n\n"
-              "Třetí {{duration: 6, unit=D}} a {{duration: 2, unit=MO}}.\n")
+    source = ("---\ntitle: T\nlanguage: cs\n---\n\n# Lhůty\n\nPrvní\n\n- druhá {{duration: 5 days}}\n\n"
+              "Třetí {{duration: 6 days}} a {{duration: 2 months}}.\n")
     result = render(source, format="text")
     # One per unit, at the first place it is used.
     assert [(d.line, d.message.split("'")[1]) for d in result.diagnostics if d.rule == "render-locale-fallback"] \
-        == [(at(source, "druhá"), "duration-day"), (at(source, "Třetí"), "duration-month")]
+        == [(at(source, "druhá"), "day"), (at(source, "Třetí"), "month")]
 
 
 def test_an_unknown_document_language_is_at_the_language_key() -> None:
@@ -216,136 +210,60 @@ def test_the_language_key_line_is_the_keys_not_the_frontmatters_first() -> None:
 # -- Frontmatter keys ---------------------------------------------------------------------
 
 
-def test_a_finding_in_a_frontmatter_value_is_at_its_key() -> None:
-    source = ('---\ntitle: "T {{include: t.lgd}}"\nsubtitle: "Sub {{include: s.lgd}}"\n'
-              'version: "v {{include: v.lgd}}"\neffective_date: "e {{include: e.lgd}}"\n---\n\n# A\n')
-    result = render(source, overrides={"title_block.version": True, "title_block.effective_date": True})
-    found = {d.message.split("{{include: ")[1][:5]: d.line for d in result.diagnostics
-             if d.rule == "render-not-processed"}
-    assert found == {"t.lgd": 2, "s.lgd": 3, "v.lgd": 4, "e.lgd": 5}
-
-
-def test_a_finding_in_an_attachment_title_is_at_its_title_key() -> None:
-    source = ("---\ntitle: T\nattachments:\n  - id: first\n    title: One\n  - id: second\n"
-              "    title: \"Two {{include: x.lgd}}\"\n---\n\n# A\n\nSee {{attach: first}} and {{attach: second}}.\n")
-    assert lines_of(render(source), "render-not-processed") == [at(source, "title: \"Two")]
-
-
-SIDES = """---
+ATTACHED = """---
 title: T
-document_type: contract
-sides:
-  - name: seller
-    label: "Seller {{include: l.lgd}}"
-    parties:
-      - name: acme
-        legal_name: Acme
-        type: legal_entity
-        address: "Street {{include: a.lgd}}"
-  - name: buyer
-    label: Buyer
-    parties:
-      - name: bob
-        legal_name: Bob
-        type: natural_person
-        address: "Road {{include: b.lgd}}"
+attachments:
+  - id: first
+    title: One
+    file: one.lgd
+  - id: second
+    title: Two
+    file: two.lgd
+---
+
+# A
+
+See {{attach: first}} and {{attach: second}}.
+"""
+
+
+def test_an_attachment_that_is_not_read_is_reported_at_its_file_key() -> None:
+    assert lines_of(render(ATTACHED), RULE) == [at(ATTACHED, "one.lgd"), at(ATTACHED, "two.lgd")]
+
+
+def test_a_title_a_reference_shows_cut_short_is_reported_at_its_key() -> None:
+    long = "long " * 300
+    source = ATTACHED.replace("title: Two", f"title: {long}").replace("See", "See {{ref: inside}},")
+    files = {"one.lgd": "Text.\n", "two.lgd": "## In {#inside}\n"}
+    result = render(source, format="text", resolve=files.get)
+    assert lines_of(result, "render-text-limit") == [at(source, "title: long")]
+
+
+def test_values_of_the_frontmatter_hold_no_directives() -> None:
+    # §3.1: they are printed as written, so nothing in them is resolved or reported by the renderer.
+    source = '---\ntitle: "T {{include: t.lgd}}"\nsubtitle: "{{ref: x}}"\n---\n\n# A\n'
+    result = render(source, format="text")
+    assert result.output.startswith("T {{include: t.lgd}}\n\n{{ref: x}}\n")
+    assert lines_of(result, RULE) == []
+
+
+PARTIES = """---
+title: T
+parties:
+  - id: acme
+    side: Seller
+    type: legal_entity
+    legal_name: Acme
 ---
 
 # A
 """
 
 
-def test_a_finding_in_a_party_or_a_side_is_at_its_key() -> None:
-    result = render(SIDES)
-    found = {d.message.split("{{include: ")[1][:5]: d.line for d in result.diagnostics
-             if d.rule == "render-not-processed"}
-    # A party's address is at its own key; a side's label, at its label key.
-    assert found == {"l.lgd": at(SIDES, 'label: "Seller'), "a.lgd": at(SIDES, 'address: "Street'),
-                     "b.lgd": at(SIDES, 'address: "Road')}
-
-
-def test_signature_blocks_are_not_a_second_report() -> None:
-    result = render(SIDES, overrides={"signatures.enabled": True})
-    assert len(lines_of(result, "render-not-processed")) == 3
-
-
-# Each field of a party, with its own include: the field's key is its line, and a
-# custom field is at its key (keyed in the party) or at its ``value`` (listed).
-PARTY_FIELDS = """---
-title: T
-document_type: contract
-sides:
-  - name: seller
-    label: Seller
-    parties:
-      - name: acme
-        legal_name: "Acme {{include: legal.lgd}}"
-        type: legal_entity
-        identification_number: "ID {{include: ident.lgd}}"
-        address: "Street {{include: addr.lgd}}"
-        Passport: "Pass {{include: keyed.lgd}}"
-        custom_fields:
-          - label: Extra
-            value: "Extra {{include: listed.lgd}}"
-        representatives:
-          - name: "Rep {{include: repname.lgd}}"
-            title: "Title {{include: reptitle.lgd}}"
-  - name: buyer
-    label: Buyer
-    parties:
-      - name: bob
-        label: "Bob {{include: label.lgd}}"
-        type: natural_person
-        date_of_birth: "{{include: dob.lgd}}"
----
-
-# A
-"""
-
-
-def test_a_finding_in_a_party_field_is_at_that_field() -> None:
-    result = render(PARTY_FIELDS, overrides={"signatures.enabled": True})
-    found = {_included(d): d.line for d in result.diagnostics if d.rule == "render-not-processed"}
-    assert found == {
-        "legal.lgd": at(PARTY_FIELDS, "legal_name:"),
-        "ident.lgd": at(PARTY_FIELDS, "identification_number:"),
-        "addr.lgd": at(PARTY_FIELDS, "address:"),
-        "keyed.lgd": at(PARTY_FIELDS, "Passport:"),
-        "listed.lgd": at(PARTY_FIELDS, "value: \"Extra"),
-        "repname.lgd": at(PARTY_FIELDS, 'name: "Rep'),
-        "reptitle.lgd": at(PARTY_FIELDS, 'title: "Title'),
-        "label.lgd": at(PARTY_FIELDS, "label: \"Bob"),
-        "dob.lgd": at(PARTY_FIELDS, "date_of_birth:"),
-    }
-
-
-MERGED = """---
-title: T
-document_type: contract
-defaults: &d
-  address: "Street {{include: addr.lgd}}"
-sides:
-  - name: seller
-    label: Seller
-    parties:
-      - name: acme
-        <<: *d
-        legal_name: Acme
-        type: legal_entity
----
-
-# A
-"""
-
-
-def test_a_party_field_merged_in_is_where_the_source_writes_it() -> None:
-    # The address is merged in (``<<``): it is written where it is defined.
-    [found] = [d for d in render(MERGED).diagnostics if d.rule == "render-not-processed"]
-    assert found.line == at(MERGED, "address:")
-
-
-def _included(found) -> str:  # type: ignore[no-untyped-def]
-    return found.message.split("{{include: ")[1].split("}}")[0]
+def test_what_a_style_leaves_out_of_the_parties_is_at_the_parties_key() -> None:
+    result = render(PARTIES, overrides={"title_block.parties": False, "signatures.enabled": False})
+    for rule in ("render-parties-omitted", "render-signatures-omitted"):
+        assert lines_of(result, rule) == [at(PARTIES, "parties:")]
 
 
 @pytest.mark.parametrize("given", ["a/b.lgd", "a\\b.lgd", "/abs/dir/b.lgd", "C:\\x\\y/b.lgd"])
@@ -358,11 +276,10 @@ def test_the_file_name_is_without_its_directory(given: str) -> None:
 def test_key_line_is_general_and_none_without_a_source() -> None:
     from legaldown import Document, parse
 
-    source = ("---\ntitle: T\namends:\n  file: ../a.lgd\n  title: X\nsupersedes: ../b.lgd\n"
+    source = ("---\ntitle: T\namends:\n  file: ../a.lgd\n  title: X\n"
               "translations:\n  cs: ../cs.lgd\nattachments:\n  - id: a\n    title: A\n    file: ../c.lgd\n---\n\n# A\n")
     document = parse(source)
     assert key_line(document, "amends", "file") == at(source, "file: ../a.lgd")
-    assert key_line(document, "supersedes") == at(source, "supersedes:")
     assert key_line(document, "translations", "cs") == at(source, "cs:")
     assert key_line(document, "attachments", 0, "file") == at(source, "file: ../c.lgd")
     # A key that is not written is the nearest one above it that is.
@@ -390,7 +307,7 @@ def test_a_document_without_a_source_has_no_lines() -> None:
     assert tree.sections[0].line is None
     style = load_style(None)
     _, found = resolve_tree(tree, document, result, style, Formatter(parse_locale("en"), style.values))
-    assert [d.line for d in found if d.rule == "render-not-processed"] == [None]
+    assert [d.line for d in found if d.rule == RULE] == [None]
 
 
 # -- The nodes -----------------------------------------------------------------------------
@@ -429,33 +346,34 @@ def test_lines_survive_resolving() -> None:
 
 
 def test_the_same_finding_on_two_lines_is_reported_once_at_the_first() -> None:
-    source = HEAD + "\n# A\n\nOne ![a](/x.png).\n\nTwo ![b](/x.png).\n\nThree [l](ms-msdt:x) [m](ms-msdt:x)\n\nFour [l](ms-msdt:x)\n"
-    result = render(source)
+    source = (HEAD + "\n# A\n\nOne ![a](/x.png).\n\nTwo ![b](/x.png).\n\nThree ![](p.png) ![](p.png)\n\n"
+              "Four ![](p.png)\n\n{{include: f.lgd}}\n\n{{include: f.lgd}}\n")
+    result = render(source, format="text")
     # The renderer's own finding is one; the validator's path finding is one for each image.
-    assert lines_of(result, "render-link-refused") == [at(source, "Three")]
     assert lines_of(result, "path-not-relative") == [at(source, "One"), at(source, "Two")]
+    own = [d for d in result.diagnostics if d.rule == RULE]
+    assert [d.line for d in own if "p.png" in d.message] == [at(source, "Three")]
+    assert [d.line for d in own if "f.lgd" in d.message] == [at(source, "{{include")]
 
 
 def test_a_finding_seen_again_at_a_lower_line_is_reported_at_the_lower() -> None:
-    # The body is resolved before the title, so the title's is the later sighting.
-    source = '---\ntitle: "T {{include: x.lgd}}"\n---\n\n# A\n\nBody {{include: x.lgd}}\n'
-    assert at(source, "title:") < at(source, "Body")
-    assert lines_of(render(source), "render-not-processed") == [at(source, "title:")]
+    from legaldown import Diagnostic
 
+    from legaldown_render.diagnostics import record
 
-def test_a_repeat_under_the_none_scheme_is_at_the_lowest_line() -> None:
-    # The heading is read for its designation and again in its place: still one finding.
-    source = '---\ntitle: "T {{include: x.lgd}}"\n---\n\n# A {{include: x.lgd}}\n\nBody {{include: x.lgd}}\n'
-    result = render(source, overrides={"numbering.scheme": "none"})
-    assert lines_of(result, "render-not-processed") == [at(source, "title:")]
+    known: list[Diagnostic] = []
+    for line in (9, None, 4, 7):
+        record(Diagnostic(rule="r", level="warning", message="m", line=line), known)
+    record(Diagnostic(rule="r", level="warning", message="other", line=1), known)
+    assert [(d.message, d.line) for d in known] == [("m", 4), ("other", 1)]
 
 
 def test_the_renderers_diagnostics_are_in_the_order_of_their_lines() -> None:
-    source = ('---\ntitle: "T {{include: t.lgd}}"\nsubtitle: "S {{include: s.lgd}}"\n---\n\n# A\n\n'
-              "![a](/x.png)\n\nBody {{include: b.lgd}}\n")
-    result = render(source)
-    lines = [d.line for d in result.diagnostics if d.rule in ("render-not-processed", "render-link-refused")]
-    assert lines == sorted(lines) and len(lines) == 3
+    source = ("---\ntitle: T\nlanguage: xx\nattachments:\n  - id: s\n    title: S\n    file: s.lgd\n---\n\n# A\n\n"
+              "![](x.png) Text.\n\n- one {#i}\n\nPara.\n\n- two\n\nSee {{ref: i}}.\n\n# B\n\n{{include: b.lgd}}\n")
+    result = render(source, format="text")
+    lines = [d.line for d in result.diagnostics if d.rule in (RULE, "ref-ambiguous", "render-locale-fallback")]
+    assert lines == sorted(lines) and len(lines) == 5
 
 
 def test_different_findings_of_one_rule_each_have_their_line() -> None:
@@ -509,7 +427,7 @@ REFS = HEAD + "\n# A\n\nSee {{include: x.lgd}} and ![i](/etc/passwd).\n\n<div>ra
 
 def test_findings_name_the_file_when_it_is_given() -> None:
     result = render(REFS, filename="contract.lgd")
-    assert {d.rule for d in result.diagnostics} >= {"render-not-processed", "path-not-relative", "raw-html"}
+    assert {d.rule for d in result.diagnostics} >= {RULE, "path-not-relative", "raw-html"}
     assert {d.file for d in result.diagnostics} == {"contract.lgd"}
     assert {d.file for d in render(REFS).diagnostics} == {""}
 
@@ -518,7 +436,7 @@ def test_render_file_names_the_file(tmp_path: Path) -> None:
     path = tmp_path / "deal.lgd"
     path.write_text(REFS, encoding="utf-8")
     found = {(d.rule, d.file) for d in render_file(path).diagnostics}
-    assert ("render-not-processed", "deal.lgd") in found
+    assert (RULE, "deal.lgd") in found
     assert ("raw-html", "deal.lgd") in found  # the validator's, too
     # Options given: the file name is added to them; one already named stays.
     assert {d.file for d in render_file(path, RenderOptions(format="text")).diagnostics} == {"deal.lgd"}
@@ -537,11 +455,11 @@ def test_the_locale_fallback_names_the_file() -> None:
 
 def test_assembly_names_the_file_too() -> None:
     template = ("---\ntitle: T\nquestions:\n  q:\n    type: text\n    prompt: Q\n---\n\n# A\n\n"
-                "Hello {{placeholder: q}} {{include: x.lgd}}\n")
-    result = render(template, answers={"q": "world"}, filename="t.lgd")
+                "Hello {{placeholder: q}} ![](x.png)\n")
+    result = render(template, answers={"q": "world"}, format="text", filename="t.lgd")
     assert {d.file for d in result.diagnostics} == {"t.lgd"}
     # The lines are those of the assembled document (the answers are filled in).
-    [found] = [d for d in result.diagnostics if d.rule == "render-not-processed"]
+    [found] = [d for d in result.diagnostics if d.rule == RULE]
     assert found.line is not None
 
 
@@ -557,7 +475,7 @@ def test_a_refused_assembly_names_the_file_in_every_diagnostic() -> None:
     template = ("---\ntitle: T\nquestions:\n  q:\n    type: text\n    prompt: Q\n---\n\n# A\n\n"
                 "Hello {{placeholder: q}}\n")
     with pytest.raises(RenderRefused) as refused:
-        render(template, RenderOptions(answers={"q": 5}, filename="t.lgd"))
+        render(template, RenderOptions(answers={"q": ["x"]}, filename="t.lgd"))
     assert [d.rule for d in refused.value.diagnostics] == ["answer-invalid"]
     assert {d.file for d in refused.value.diagnostics} == {"t.lgd"}
 
@@ -571,7 +489,7 @@ def test_the_command_line_prints_the_file_and_line(tmp_path: Path, capsys: pytes
     assert main([str(path), "-f", "text", "-o", str(tmp_path / "out.txt")]) == 0
     lines = capsys.readouterr().err.splitlines()
     wanted = at(REFS, "See")
-    assert f"{path}:{wanted}: warning: [render-not-processed] " in " ".join(lines)
+    assert f"{path}:{wanted}: warning: [content-not-rendered] " in " ".join(lines)
     assert any(line.startswith(f"{path}:{wanted}: error: [path-not-relative] ") for line in lines)
     # The validator's own line is printed the same way.
     assert any(line.startswith(f"{path}:{at(REFS, '<div>')}: warning: [raw-html] ") for line in lines)
@@ -584,12 +502,12 @@ def test_the_command_line_prints_a_frontmatter_line(tmp_path: Path, capsys: pyte
     path = tmp_path / "x.lgd"
     path.write_text("---\ntitle: T\nlanguage: xx\n---\n\n# A\n", encoding="utf-8")
     assert main([str(path), "-o", str(tmp_path / "out.html")]) == 0
-    assert f"{path}:3: info: [render-locale-fallback] " in capsys.readouterr().err
+    assert f"{path}:3: warning: [render-locale-fallback] " in capsys.readouterr().err
 
 
 def test_standard_input_prints_its_name_and_line() -> None:
     done = run_cli_text("-", "-f", "text", stdin=REFS)
-    assert f"<stdin>:{at(REFS, 'See')}: warning: [render-not-processed] " in done.stderr
+    assert f"<stdin>:{at(REFS, 'See')}: warning: [content-not-rendered] " in done.stderr
 
 
 def test_strict_prints_the_lines_it_refuses_with(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -683,11 +601,11 @@ def test_a_render_checks_the_document_against_its_source_a_constant_number_of_ti
     calls = []
     real = positions.document_shape
     monkeypatch.setattr(positions, "document_shape", lambda document: (calls.append(1), real(document))[1])
-    front = ("---\ntitle: T\nsides:\n  - name: a\n    parties:\n      - name: p\n        legal_name: P\n"
-             "        type: legal_entity\n  - name: b\n    parties:\n      - name: q\n        legal_name: Q\n"
-             "        type: legal_entity\nattachments:\n  - id: x\n    title: X\n---\n")
+    front = ("---\ntitle: T\nparties:\n  - id: p\n    side: a\n    legal_name: P\n"
+             "    type: legal_entity\n  - id: q\n    side: b\n    legal_name: Q\n"
+             "    type: legal_entity\nattachments:\n  - id: x\n    title: X\n---\n")
     body = "# A\n\n" + "\n\n".join(f"Paragraph {i}." for i in range(2000))
-    body += "\n\n- one\n- two\n  - three\n\n" + " ".join("{{party: p}} {{side: b}} {{attach: x}}" for _ in range(500))
+    body += "\n\n- one\n- two\n  - three\n\n" + " ".join("{{party: p}} {{party: q}} {{attach: x}}" for _ in range(500))
     result = render(front + body + "\n", format="text")
     assert result.output
     assert len(calls) <= 3, len(calls)

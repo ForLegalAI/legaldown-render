@@ -1,0 +1,91 @@
+Hosting Agreement
+
+Contents
+1. Services
+    1.1 Backup
+2. Term
+Attachments
+    Schedule 1: Pricing
+        1. Rates
+            1.1 Discounts
+        2. Term
+    Schedule 2: Daily Backup [Only if: backup]
+        1. Daily Backup
+        2. Restoring
+    Schedule 2: No Backup [Only if: !backup]
+        1. No Backup
+    Schedule 3: Brochure
+
+This Hosting Agreement (the "Agreement") is between the Provider and the Client.
+
+1. Services
+
+The "Services" are priced in Schedule 1: Pricing, at the rates in 1 (Schedule 1: Pricing) less the discount in 1.1(b) (Schedule 1: Pricing). The Base Fee is due monthly. (a) (Schedule 1: Pricing) applies.
+
+(a) hosting
+(b) support, see Schedule 3: Brochure
+
+1.1 Backup
+
+[Only if: backup] Backups are kept as 1 (Schedule 2: Daily Backup) says.
+
+[Only if: !backup] No backups are kept: 1 (Schedule 2: No Backup).
+
+2. Term
+
+This Agreement lasts two years.
+
+---
+
+Attachments
+
+Schedule 1: Pricing
+
+This Schedule sets the prices of the Services under 1 (Hosting Agreement).
+
+(a) prices are in euro
+(b) prices exclude VAT
+
+1. Rates
+
+The "Base Fee" is the monthly fee for 1(a) (Hosting Agreement), as published <https://example.com/prices>.
+
+Rate chart
+
+1.1 Discounts
+
+(a) one year: none
+(b) two years:
+    (i) five percent
+    (ii) see 1, 1.1(b)(i), (a) and 2 (Hosting Agreement)
+
+2. Term
+
+Rates are fixed for the time in 2 (Hosting Agreement).
+
+---
+
+Schedule 2: Daily Backup
+[Only if: backup]
+
+1. Daily Backup
+
+A copy is made every night. The Base Fee covers it (1 (Schedule 1: Pricing)).
+
+2. Restoring
+
+Data is restored on request, under 1 and 1.1 (Hosting Agreement).
+
+---
+
+Schedule 2: No Backup
+[Only if: !backup]
+
+1. No Backup
+
+The Client keeps its own copies.
+
+---
+
+Schedule 3: Brochure
+brochure.pdf

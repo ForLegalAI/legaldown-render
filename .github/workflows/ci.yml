@@ -13,7 +13,7 @@ permissions:
 env:
   # The LegalDown specification release the conformance job renders; the one
   # place to change it when the renderer moves to a later specification.
-  LEGALDOWN_SPEC_REF: v0.2
+  LEGALDOWN_SPEC_REF: v0.3
 
 # In a called workflow, github.workflow is the *caller's* name ("Publish"), not
 # "CI". That keeps this group apart from the push/pull-request CI runs on the

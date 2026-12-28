@@ -5,10 +5,12 @@ the cap on the length of a term text. How much work nested terms may cost is in
 test_terms_budget.py."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import FRONT, html, text
 
-from legaldown_render import render
+from legaldown_render import RenderRefused, render
 
 # -- The text of a term ----------------------------------------------------------
 
@@ -43,9 +45,10 @@ def test_a_plain_term_reference_is_unchanged() -> None:
     assert "See Fee." in text('# A\n\n"Fee" {{def: fee}} means it.\n\nSee {{term: fee}}.\n')
 
 
-def test_an_empty_term_falls_back_to_the_validator() -> None:
-    output = text('# A\n\n"" {{def: late-fee}} means it.\n\nSee {{term: late-fee}}.\n')
-    assert "See Late Fee." in output
+def test_an_empty_term_defines_nothing() -> None:
+    result = render(FRONT + '# A\n\n"" {{def: late-fee}} means it.\n\nSee {{term: late-fee}}.\n', format="text")
+    assert "See [UNDEFINED: late-fee]." in result.output
+    assert "def-no-quoted-span" in {d.rule for d in result.diagnostics}
 
 
 def test_an_undefined_term_is_still_reported() -> None:
@@ -75,13 +78,10 @@ def test_a_term_reference_keeps_a_ref_to_a_subsection() -> None:
     assert output.count("Fee per 1.1") == 2
 
 
-def test_a_term_reference_in_a_textual_heading_and_in_the_body() -> None:
-    # The none scheme reads a heading as text before every target is known; the
-    # term text must not be fixed from that early pass.
-    body = '# Fee {{term: a}}\n\n"Fee per {{ref: h}}" {{def: a}}\n\n# H {#h}\n\n{{term: a}}\n'
+def test_a_term_reference_shows_a_heading_under_the_none_scheme() -> None:
+    body = '# Fee\n\n"Fee per {{ref: h}}" {{def: a}}\n\n# H {#h}\n\n{{term: a}}\n'
     output = render(FRONT + body, format="text", overrides={"numbering.scheme": "none"}).output
     assert output.rstrip().endswith("Fee per H")
-    assert "[BROKEN REF" not in output
 
 
 def test_a_term_reference_shows_the_placeholder_as_the_definition_does() -> None:
@@ -106,11 +106,13 @@ def test_a_term_with_a_ref_adds_no_duplicate_diagnostics() -> None:
     assert sum(d.rule == "path-not-relative" for d in diagnostics) == 1
 
 
-def test_a_term_that_holds_a_definition_does_not_take_its_anchor() -> None:
+def test_a_definition_in_nested_marks_defines_only_the_inner_term() -> None:
     body = '# A\n\nSee {{term: outer}}.\n\n"Outer "Inner" {{def: inner}}" {{def: outer}}\n\n{{term: inner}}\n'
-    html = render(FRONT + body, format="html").output
-    assert html.count('id="def:inner"') == 1
-    assert html.count('id="def:outer"') == 1
+    result = render(FRONT + body, format="html")
+    assert result.output.count('id="def:inner"') == 1
+    # Marks nested in marks: the outer directive has no quoted span (§7.2), and the diagnostic says so.
+    assert 'id="def:outer"' not in result.output
+    assert "def-no-quoted-span" in {d.rule for d in result.diagnostics}
 
 
 # -- Terms that refer to themselves or to each other -----------------------------
@@ -133,7 +135,7 @@ def test_a_term_inside_its_own_definition_shows_its_id() -> None:
     output = text(SELF)
     # At the definition and at a reference alike: the inner reference shows
     # the id (its label when it has one), and goes no further.
-    assert "Self Self s means it." in output
+    assert '"Self Self s" means it.' in output
     assert "See Self s and the label." in output
 
 
@@ -209,3 +211,47 @@ def test_a_normal_nested_term_is_unaffected() -> None:
             'See {{term: affiliate}}.\n')
     assert "See Affiliate of the Company." in text(body)
     assert _warnings(body) == []
+
+
+@pytest.mark.parametrize("file", ["original.lgd", "/abs/original.lgd", "[a]"])
+def test_a_term_that_an_unread_amended_document_may_define(file: str) -> None:
+    """§7.5, §17.2: not an Error, and a label does not take the marker's place."""
+    result = render(f"---\ntitle: T\namends:\n  title: O\n  file: {file}\n---\n\n# A\n\n{{{{term: b, label=B}}}}\n", format="text")
+    assert "[NOT PROCESSED: term b]" in result.output
+    rules = [d.rule for d in result.diagnostics]
+    assert "content-not-rendered" in rules and "term-undefined" not in rules
+
+
+def test_a_term_of_an_amended_document_that_cannot_be_looked_up() -> None:
+    for file in ("", "  file: original.pdf\n"):
+        result = render(f"---\ntitle: T\namends:\n  title: O\n{file}---\n\n# A\n\n{{{{term: b, label=B}}}} {{{{term: b}}}}\n",
+                        format="text")
+        assert "B [UNDEFINED: b]" in result.output
+
+
+def test_a_definition_in_a_drafting_note_declares_nothing() -> None:
+    """The note is removed with it (§T6), so a term that only it defines is the Error the validator reports."""
+    note = '> [!DRAFTING]\n> "Dn" {{def: dn}}\n'
+    result = render(f"---\ntitle: T\n---\n\n# A\n\n{{{{term: dn}}}}\n\n{note}", format="text")
+    assert "[UNDEFINED: dn]" in result.output
+    page = render(f"---\ntitle: T\n---\n\n# A\n\n{note}\n{{{{term: dn}}}} and \"Real\" {{{{def: dn}}}}\n").output
+    assert page.count('id="def:dn"') == 1 and '">Dn</dfn>' in page
+    assert re.search(r'<dfn[^>]* id="def:dn"[^>]*>Real</dfn>', page) and re.search(r'<a [^>]*href="#def:dn">Real</a>', page)
+
+
+@pytest.mark.parametrize("file", ["old.lgd", "sub/old.legal.md", "../old.lgd", "old.pdf"])
+def test_an_amendment_template_is_assembled_without_the_document_it_amends(file: str) -> None:
+    source = (f"---\ntitle: T\namends:\n  title: O\n  file: {file}\nquestions:\n  q:\n    type: boolean\n---\n\n# A\n\n"
+              "x {when=q}\n\n{{term: b, label=B}}\n")
+    for resolve in (None, lambda path: None):
+        result = render(source, format="text", answers={"q": True}, resolve=resolve)
+        assert result.ok and ("B" if file.endswith("pdf") else "[NOT PROCESSED: term b]") in result.output
+        [said] = [d for d in result.diagnostics if d.rule == "check-not-performed"]
+        assert file in said.message and "unread" not in said.message
+
+
+def test_a_file_that_a_template_both_amends_and_includes_is_not_assembled() -> None:
+    source = ("---\ntitle: T\namends:\n  title: O\n  file: old.lgd\nquestions:\n  q:\n    type: boolean\n---\n\n# A\n\n"
+              "x {when=q}\n\n{{include: ./old.lgd}}\n")
+    with pytest.raises(RenderRefused):
+        render(source, answers={"q": True})

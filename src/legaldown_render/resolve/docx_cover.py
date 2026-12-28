@@ -1,11 +1,11 @@
-"""The designation cover: how a cross-reference is built from Word's ``REF`` fields (docs/decisions/0008, §6.3, §13.3).
+"""The designation cover: how a cross-reference is built from Word's ``REF`` fields (docs/decisions/0008, §13.3, §13.3).
 
 A reference shows the designation of its target: the number of the section, the item or the paragraph written
 with the ``ref`` templates of every unit on the way (``1.1.1``, ``I.A.1.a(i)``, ``1(b)(ii)``). In Word every part of
 it that Word can compute must be a field, so that it stays right when a clause is inserted: ``REF <bookmark> \\n``
 returns the number Word draws for the bookmarked paragraph (its whole ``lvlText``, trailing periods dropped), and
 nothing else Word could know may be written as literal text, but for the part of a number that belongs to a heading
-level the document skips (§4.1: a Core error the renderer still numbers), which no unit holds. This module finds, for
+level the document skips (§4.1: an Error the renderer still numbers), which no unit holds. This module finds, for
 one designation, the combination of such fields and literal delimiters that reads exactly like it.
 
 Everything here works on token strings (:mod:`.docx_numbering`): the text of a reference as the renderer wrote it (the

@@ -73,6 +73,7 @@ __all__ = [
     "iter_tree_inlines",
     "plain_text",
     "has_visible_content",
+    "image_text",
     "tree_anchors",
 ]
 
@@ -121,6 +122,7 @@ class Link:
 
 @dataclass(frozen=True, slots=True)
 class Image:
+    #: The path of the file as written (§2.3), not percent-encoded: ``urls.file_address`` makes the address.
     src: str
     #: The alt text, which may hold directives like any other text.
     children: tuple[Inline, ...]
@@ -140,12 +142,14 @@ class DirectiveSource:
 @dataclass(frozen=True, slots=True)
 class DefinitionSource:
     """``"Term" {{def: id}}``: the quoted term and its anchor (§7.2). The
-    term's own inline content is in ``children``; the quotation marks are
-    source-only and are gone."""
+    term's own inline content is in ``children``; ``opening`` and ``closing``
+    are the quotation marks with the spacing written inside them."""
 
     directive: Directive
     children: tuple[Inline, ...]
     term: str
+    opening: str = ""
+    closing: str = ""
 
 
 # Resolved inlines -----------------------------------------------------------
@@ -161,10 +165,8 @@ class CrossRef:
 
     * ``target_unit`` is the unit the identifier is on: a section, a list item
       or a numbered paragraph. When alternatives share the identifier
-      (§15.4), it is the **first** of them, the one that keeps the anchor, as
-      ``target`` does. An item or paragraph the style does not number
-      (``number`` is ``None``) is still the target; ``text`` is then the
-      designation of its section (§6.3, ``ref-not-enumerated``).
+      (§T4), it is the **first** of them, the one that keeps the anchor, as
+      ``target`` does.
     * ``section_unit`` is the section that qualifies the designation: the
       section holding the item or paragraph, and for a section target the
       target itself (so it equals ``target_unit``).
@@ -175,8 +177,9 @@ class CrossRef:
 
     Both are ``None`` in a copy that no longer links (:func:`unlinked`, as in
     the table of contents), which names no unit. A reference that does
-    not resolve is a :class:`FailureMarker`, not a ``CrossRef``, and so is a
-    ``{{ref:}}`` to an attachment id, which is a broken reference (§5.6);
+    not resolve is a :class:`FailureMarker`, not a ``CrossRef``: one to
+    nothing, to a paragraph the style does not number (``ref-not-enumerated``)
+    or to an attachment id (§5.6);
     ``{{attach:}}`` is a :class:`Value` of kind ``attach``, whose ``href`` is
     ``"#"`` and the attachment's anchor.
     """
@@ -185,8 +188,8 @@ class CrossRef:
     target: str
     target_unit: str | None = None
     section_unit: str | None = None
-    #: What ``text`` holds before and after the reference proper when its target is in another file that is numbered
-    #: on its own (``references.scoped``, §13.3): "Schedule 1, " and "". Empty for any other reference.
+    #: What ``text`` holds before and after the reference proper when its target is in another file, which is numbered
+    #: on its own (``references.scoped``, §13.3): "" and " (Schedule A: Services)". Empty for any other reference.
     before: str = ""
     after: str = ""
 
@@ -220,8 +223,9 @@ class DefinedTerm:
 
 @dataclass(frozen=True, slots=True)
 class Value:
-    """A formatted field spec or name: ``kind`` is the directive name
-    (date, money, duration, field, party, side, attach)."""
+    """A formatted value or name: ``kind`` is the directive name
+    (date, money, duration, text, party, attach). ``href`` is only of
+    an ``attach``: ``"#"`` and the attachment's anchor."""
 
     kind: str
     text: str
@@ -239,7 +243,7 @@ class Blank:
 
 @dataclass(frozen=True, slots=True)
 class Choice:
-    """A ``{{choose:}}`` in the template view (§15.8): every phrase, in the
+    """A ``{{choose:}}`` in the template view (§T8): every phrase, in the
     order written."""
 
     question: str
@@ -249,10 +253,10 @@ class Choice:
 
 @dataclass(frozen=True, slots=True)
 class FailureMarker:
-    """A bracketed failure marker such as ``[BROKEN REF: id]`` (§11.5, §13)."""
+    """A bracketed failure marker such as ``[BROKEN REF: id]`` (§13.5), or that of a file or an image that was not
+    read, ``[NOT PROCESSED: include path]`` (§17.2)."""
 
     text: str
-
 
 
 #: The inlines of a resolved tree: every inline a writer can meet, and so every
@@ -277,7 +281,7 @@ SOURCE_INLINES = (DirectiveSource, DefinitionSource)
 @dataclass(frozen=True, slots=True)
 class Paragraph:
     inlines: tuple[Inline, ...]
-    #: From the paragraph's marker (§5.7, §15.3), as written.
+    #: From the paragraph's marker (§5.7, §T3), as written.
     anchor_id: str = ""
     condition: str = ""
     #: True for a top-level paragraph in a section (numbered when the style
@@ -297,6 +301,10 @@ class Paragraph:
     number: int | None = None
     parent_unit: str | None = None
     shares_number_with: str | None = None
+    #: The format it is numbered in (:attr:`List.format`), None when it is not
+    #: numbered. A section with subsections numbers its paragraphs otherwise
+    #: than one without (§13.2).
+    format: LevelFormat | None = None
     #: Its first line in the document's file, counted from 1 (§16.9), which the
     #: renderer's diagnostics name; None when the document has no source to
     #: name a line of. Not part of equality: the same content is equal
@@ -314,11 +322,13 @@ class ListItem:
     anchor: str | None = None
     condition_label: str | None = None
     #: The item's numbering (see Section): its unit id, counter value (None in
-    #: a list that is not enumerated), the unit its designation is built on (the
-    #: section for an item of a list that is not nested in an item; the enclosing
-    #: item for a nested one; None in the preamble), and the first alternative
+    #: a list that is not enumerated), the unit its designation is built on (for
+    #: an item of a list that is not nested in an item, the numbered paragraph
+    #: or the section the list belongs to, §13.3; the enclosing item for a nested
+    #: one; None before a part's first heading), and the first alternative
     #: it shares its number with. The counter value does not always start at 1
-    #: in a list: see :class:`List`.
+    #: in a list: see :class:`List`. An item of a list in a quote has a unit id
+    #: and no number; its ``label`` is the one the source writes (§8.4).
     unit: str | None = None
     number: int | None = None
     parent_unit: str | None = None
@@ -329,43 +339,42 @@ class ListItem:
 
 #: How a list's items are numbered (§13.2): ``renumber``, an ordered list
 #: counted 1., 2., ... whatever its source says; ``enumerated``, items counted
-#: in the format of their nesting depth (``enumeration.levels``); ``bullet``,
-#: no numbers.
-ListFamily = Literal["renumber", "enumerated", "bullet"]
+#: in the format of their level (``enumeration.levels``); ``written``, an ordered
+#: list in a block quote, whose items keep the numbers of the source (§8.4);
+#: ``bullet``, no numbers.
+ListFamily = Literal["renumber", "enumerated", "written", "bullet"]
 
 
 @dataclass(frozen=True, slots=True)
 class List:
     ordered: bool
     items: tuple[ListItem, ...]
-    #: Set by the resolve stage: whether items carry generated labels.
+    #: Set by the resolve stage: whether items carry labels.
     enumerated: bool = False
     #: Set by the resolve stage: which numbering the list is under. It is
     #: ``bullet`` exactly when ``enumerated`` is False.
     family: ListFamily = "bullet"
-    #: Set by the resolve stage: the nesting depth the list's format was
-    #: chosen at, from 0 for a list that is not inside an item. It selects the
-    #: format and nothing else: a list in a quote or drafting note inside an
-    #: item is one level deeper than the item, yet its items' ``parent_unit``
-    #: is the section. Where a list nests, follow ``parent_unit`` (an item, or
-    #: a section), not ``depth``.
+    #: Set by the resolve stage: the nesting depth, from 0 for a list that is
+    #: not inside an item. The level its format is taken from also depends on
+    #: the section (§13.2): use :attr:`format`, not the depth, to number it.
+    #: Where a list nests, follow ``parent_unit``.
     depth: int = 0
+    #: Set by the resolve stage, for ``enumerated``: its place in the sequence of formats, ``formats.enumerated``
+    #: counted from 0 and begun again after the last; -1 for ``formats.qualified``.
+    level: int = 0
     #: Set by the resolve stage: the format its items are numbered in (the
-    #: counter, ``label`` and ``ref`` templates of §13.2), None for ``bullet``.
-    #: It is the entry of :attr:`RenderTree.formats` that the list's family
-    #: and depth select, so that nobody has to select it again.
+    #: counter, ``label`` and ``ref`` templates of §13.2), None for ``bullet``
+    #: and ``written``.
     format: LevelFormat | None = None
+    #: True for a list inside a block quote, which is reproduced as written.
+    quoted: bool = False
 
     @property
     def start(self) -> int | None:
         """The number of the first item (``items[0].number``), None when the
-        list is not enumerated. It is 1 unless the list goes on from a sibling:
-        lists nested directly in one item share a counter per way of writing a
-        designation (counter style and ``ref`` template), so that a second
-        list after a paragraph, or a list of another family with the same
-        designations, continues the first's numbers ("(c)" after "(a)", "(b)")
-        and no designation is repeated. Top-level lists, and lists in quotes,
-        always start at 1. A list has no id of its own: name it by
+        items have none. It is 1 unless the items are numbered through the whole
+        section ("5.1", "5.2", ...: ``NumberingFormats.qualified``), where a
+        second list goes on from the first. A list has no id of its own: name it by
         ``items[0].unit``."""
         return self.items[0].number if self.items else None
 
@@ -379,7 +388,7 @@ class Quote:
 
 @dataclass(frozen=True, slots=True)
 class DraftingNote:
-    """A ``> [!DRAFTING]`` block quote (§15.6)."""
+    """A ``> [!DRAFTING]`` block quote (§T6)."""
 
     blocks: tuple[Block, ...]
     label: str | None = None
@@ -443,12 +452,13 @@ class Section:
       section the nearest section above it with a smaller ``level`` (a skipped
       level counts as 1 and is not a unit, yet that 1 is part of every
       designation below it, and so of the ``{section}`` of an item or paragraph
-      there); for an item of a list that is not inside an item, and for a
-      paragraph, the section (None in the preamble); for a nested item, the
-      item it is nested in. A list in a quote or drafting note, even inside an
-      item, is built on the section.
+      there); for a paragraph, the section; for an item of a list that is not
+      inside an item, the last numbered paragraph before the list in the same
+      section, else the section (always the section where the item's number is
+      section-qualified); for a nested item, the item it is nested in. None
+      where that would be a section and the unit stands before the first heading.
     * ``shares_number_with``: for a later alternative that shares its number
-      (§15.8, §15.4) the unit of the **first** unit that has that number, else
+      (§T8, §T4) the unit of the **first** unit that has that number, else
       None. Items and paragraphs share when they have the same identifier and a
       presence that excludes that of every unit already holding the number;
       sections share by number (the validator's): the subsections of a later
@@ -482,13 +492,16 @@ class Section:
 @dataclass(frozen=True, slots=True)
 class PartyInfo:
     name: tuple[Inline, ...]
-    #: (label, value) rows: identification, address, custom fields, and
+    #: (label, value) rows: identification, date of birth, address, and
     #: one row per representative.
     details: tuple[tuple[str, tuple[Inline, ...]], ...]
 
 
 @dataclass(frozen=True, slots=True)
 class SideInfo:
+    """A group of the parties block (§3.3): the parties whose ``side`` is the same text."""
+
+    #: The ``side``; empty for a party without one, which is a group of its own.
     label: tuple[Inline, ...]
     parties: tuple[PartyInfo, ...]
 
@@ -496,25 +509,24 @@ class SideInfo:
 @dataclass(frozen=True, slots=True)
 class AttachmentPart:
     """An attachment, after the body (§13.8): its title, and its content when it is a LegalDown file that was read
-    (``RenderOptions.resolve``), else a placeholder that names the file. An attachment that was to be read and could
-    not be holds a :class:`FailureMarker` in its :attr:`preamble`."""
+    (``RenderOptions.resolve``); a LegalDown file that was not read has a :class:`FailureMarker` in its
+    :attr:`preamble` (§17.2). A file of another format is a slip sheet: its title, and its name."""
 
     id: str
     title: tuple[Inline, ...]
+    #: The name of the file, the last part of its path, for a slip sheet; empty for a LegalDown file.
     file: str
     anchor: str | None
     condition_label: str | None = None
     #: The content, laid out as the document's own: the blocks before the first heading, and the sections, whose
-    #: levels start at 1 again. ``file`` is empty for an attachment whose content is here.
+    #: levels and numbers start at 1 again.
     preamble: tuple[Block, ...] = ()
     sections: tuple[Section, ...] = ()
-    #: The number the first of the sections has, or its top level where the first is a deeper one: 1, or the next
-    #: after the parts before it (``attachments.numbering: continue``).
-    start: int = 1
 
 
 @dataclass(frozen=True, slots=True)
 class SignatureParty:
+    #: Its group's ``side`` (§3.3), empty when it has none.
     side: tuple[Inline, ...]
     name: tuple[Inline, ...]
     #: (name, title) per representative; empty when none are declared.
@@ -560,15 +572,21 @@ class NumberingFormats:
     #: scheme, where headings are not numbered. The n-th part of a section's
     #: number takes the n-th format.
     headings: tuple[LevelFormat, ...] = ()
-    #: The formats of ``enumerated`` lists by nesting depth; a list nested
-    #: deeper than there are formats goes back to the first (``depth %
-    #: len(enumerated)``). Empty when no list is enumerated this way.
+    #: The formats of ``enumerated`` lists, which a list takes in turn, each a
+    #: level deeper than the one around it, and after the last the first again.
+    #: The first level takes the first, or, under the ``mixed`` scheme, the one
+    #: after its section's heading (§13.2). :attr:`List.format` is the result.
     enumerated: tuple[LevelFormat, ...] = ()
+    #: The format of the first-level items of a section that are numbered
+    #: with the section's number, "5.1", through the whole section (§13.2); None
+    #: when the style does not. A section with subsections, and the preamble,
+    #: use :attr:`enumerated` instead.
+    qualified: LevelFormat | None = None
     #: The format of every ``renumber`` list, at any depth; None when ordered
     #: lists are enumerated (``enumeration.ordered: enumerate``).
     renumber: LevelFormat | None = None
     #: The format of a section's top-level paragraphs; None when the style does
-    #: not number them.
+    #: not number them. :attr:`Paragraph.format` is the one a paragraph has.
     paragraphs: LevelFormat | None = None
     #: What a reference shows around the designation (``references.format``,
     #: with ``{designation}`` for it).
@@ -586,7 +604,7 @@ class RenderTree:
     preamble: tuple[Block, ...]
     sections: tuple[Section, ...]
     #: True when the document declares ``questions`` or uses template
-    #: constructs, so it renders as a template view (§15.8).
+    #: constructs, so it renders as a template view (§T8).
     is_template: bool = False
     # Filled in by the resolve stage:
     locale: str = ""
@@ -605,10 +623,10 @@ class RenderTree:
     colon: str = ": "
     #: The numbering formats the labels and designations were made with.
     formats: NumberingFormats = NumberingFormats()
-    #: The frontmatter's ``version`` and ``effective_date`` as plain text, exactly as
-    #: the title block shows them (directives resolved, a valid date formatted by the
-    #: style for the locale), whether or not the style shows them there: the
-    #: running header and footer of a paged format use them. Empty when absent.
+    #: The frontmatter's ``version`` and ``effective_date`` as plain text, two fields
+    #: the specification gives no meaning (§3.7), exactly as the title block shows
+    #: them where a style asks for them (a valid date formatted for the locale): the
+    #: running header and footer of a paged format use them too. Empty when absent.
     version: str = ""
     effective_date: str = ""
 
@@ -805,9 +823,7 @@ def tree_anchors(tree: RenderTree) -> frozenset[str]:
     """Every output anchor of *tree*: of its sections, list items and
     paragraphs (wherever they are nested), defining terms, attachments and the
     attachments heading. They are the targets of its ``CrossRef`` and
-    ``TermRef`` links, of an ``{{attach:}}`` value's ``#`` href, and the
-    anchors an authored ``#...`` link may name; a writer that gives each an id
-    or bookmark knows which ``#`` links stay within the document."""
+    ``TermRef`` links and of an ``{{attach:}}`` value's ``#`` href."""
     found: set[str | None] = {tree.attachments_anchor}
 
     def blocks(items: tuple[Block, ...]) -> None:
@@ -867,6 +883,14 @@ def plain_text(inlines: tuple[Inline, ...]) -> str:
             case _ if getattr(inline, "children", None) is not None:
                 parts.append(plain_text(inline.children))
     return "".join(parts)
+
+
+def image_text(image: Image) -> tuple[Inline, ...]:
+    """What stands for *image* in a format that shows none (§8.7): its alt text, else a marker with its path."""
+    if plain_text(image.children).strip():
+        return image.children
+    path = image.src.strip()
+    return (FailureMarker(f"[NOT PROCESSED: image {path}]" if path else "[NOT PROCESSED: image]"),)
 
 
 def has_visible_content(inlines: tuple[Inline, ...]) -> bool:

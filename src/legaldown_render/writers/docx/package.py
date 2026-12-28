@@ -14,7 +14,7 @@ import zipfile
 from urllib.parse import quote
 
 from ...errors import InternalError
-from ...urls import LINK_SCHEMES, is_link_target, url_scheme
+from ...urls import is_link_target
 from .ooxml import CONTENT_TYPES, PACKAGE_RELATIONSHIPS, _t, flat_part
 
 #: Relationship types (ISO/IEC 29500-1, 11.3 and 15.2).
@@ -80,13 +80,10 @@ class Relationships:
         document may link to: the caller then shows the link's text alone. It is the
         HTML writer's rule (:func:`~legaldown_render.urls.is_link_target`) and more, as
         Word, unlike a browser, follows what a relationship says without asking: the URL
-        needs a scheme from :data:`~legaldown_render.urls.LINK_SCHEMES` (no relative path,
-        and no ``//host``), has no backslash, and can be written as a URI
+        has no backslash, and can be written as a URI
         (:func:`external_target`)."""
         stripped = url.strip()
-        scheme = url_scheme(stripped)
-        if scheme is None or scheme not in LINK_SCHEMES or not is_link_target(stripped) \
-                or stripped.startswith("//") or "\\" in stripped:
+        if not is_link_target(stripped) or "\\" in stripped:
             return None
         target = external_target(stripped)
         return None if target is None else self.add(REL_HYPERLINK, target, external=True)

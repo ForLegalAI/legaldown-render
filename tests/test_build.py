@@ -12,7 +12,7 @@ from legaldown import parse, validate
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import isPunctChar
 
-from legaldown_render.build import _WRAPPERS, build_tree
+from legaldown_render.build import _WRAP, build_tree
 from legaldown_render.tree import (
     DirectiveSource,
     DraftingNote,
@@ -153,12 +153,9 @@ def test_emphasis_next_to_a_directive_parses_as_it_does_next_to_a_brace(source: 
     assert _signature(paragraphs[0].inlines) == expected
 
 
-def test_every_sentinel_wrapper_is_punctuation_to_markdown_it() -> None:
-    wrappers = _WRAPPERS
-    assert wrappers
-    for char in wrappers:
-        assert isPunctChar(char), hex(ord(char))
-        assert unicodedata.category(char).startswith("P")
+def test_the_sentinel_wrapper_is_punctuation_to_markdown_it() -> None:
+    assert isPunctChar(_WRAP)
+    assert unicodedata.category(_WRAP).startswith("P")
 
 
 def test_a_directive_next_to_emphasis_renders() -> None:
@@ -169,8 +166,7 @@ def test_a_directive_next_to_emphasis_renders() -> None:
 def test_wrappers_do_not_leak_into_code_urls_or_alt_text() -> None:
     output = text("# A {#a}\n\n`{{ref: a}}` [x](http://e.com/{{ref: a}}) ![{{ref: a}}](p.png)\n")
     assert "{{ref: a}}" in output
-    for char in _WRAPPERS:
-        assert char not in output
+    assert _WRAP not in output
 
 
 # -- Spacing where an inline comment was dropped ---------------------------------
@@ -180,7 +176,7 @@ def test_wrappers_do_not_leak_into_code_urls_or_alt_text() -> None:
     ("one <!-- c -->  \ntwo\n", "one\ntwo"),
     ("one <!-- c -->\\\ntwo\n", "one\ntwo"),
     ("one <!-- c --> <!-- d -->\ntwo\n", "one two"),
-    ("one <br>\ntwo\n", "one two"),
+    ("one <br>\ntwo\n", "one <br> two"),
 ])
 def test_no_double_space_before_a_line_break(body: str, expected: str) -> None:
     assert text("# A\n\n" + body).endswith("\n\n" + expected + "\n")
@@ -193,7 +189,6 @@ def test_no_trailing_space_when_a_dropped_comment_ends_the_block() -> None:
 
 def test_a_space_still_parts_words_around_a_dropped_comment() -> None:
     assert "a b" in text("# A\n\na <!-- c --> b\n")
-    assert "a b" in text("# A\n\na<br>b\n")
 
 
 def test_a_dropped_comment_between_text_and_a_hard_break_leaves_no_space() -> None:

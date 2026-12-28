@@ -135,7 +135,7 @@ class MatterWriter:
 
     def title_block(self) -> list[ET.Element]:
         """The header rows (label and value, as ``dt`` and ``dd``) and the parties: each side's label, then
-        each party's name and its details (§13.5)."""
+        each party's name and its details (§3.6)."""
         tree = self.tree
         content: list[ET.Element] = []
         if tree.header:
@@ -145,7 +145,7 @@ class MatterWriter:
         return content
 
     def _side(self, side: SideInfo) -> list[ET.Element]:
-        content = [p(self.inlines.runs(side.label), style=PARTY_SIDE)]
+        content = [p(self.inlines.runs(side.label), style=PARTY_SIDE)] if side.label else []
         for party in side.parties:
             content += self._party(party)
         return content
@@ -314,7 +314,7 @@ class MatterWriter:
     # -- signature blocks -----------------------------------------------------------------
 
     def signatures(self) -> list[ET.Element]:
-        """The signature blocks (§3.6) as a borderless table, a party to a cell, two to a row, kept together."""
+        """The signature blocks (§2.2) as a borderless table, a party to a cell, two to a row, kept together."""
         tree = self.tree
         if not tree.signatures:
             return []
@@ -340,8 +340,8 @@ class MatterWriter:
         """One party's block: its side, its name, a signing line with the signatory's name and title (one blank
         line when none is declared) for each representative, then the date and place to be written in."""
         labels, colon = self.tree.signature_labels, self.tree.colon
-        blocks = [p(self.inlines.runs(signature.side), style=SIGNATURE_SIDE),
-                  p(self.inlines.runs(signature.name), style=SIGNATURE_TEXT)]
+        blocks = [p(self.inlines.runs(signature.side), style=SIGNATURE_SIDE)] if signature.side else []
+        blocks.append(p(self.inlines.runs(signature.name), style=SIGNATURE_TEXT))
 
         def row(key: str, value: tuple[Inline, ...] = (), *, write_in: bool = False) -> list[ET.Element]:
             # As the text writer: a blanked label leaves the value alone and a row with neither is left out. Date

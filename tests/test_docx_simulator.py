@@ -67,11 +67,11 @@ def test_filling_tokens_reads_as_filling_the_template(template: str, section: st
     assert text_of(tokens) == fill(template, n="b", path="2.1", **kwargs)
 
 
-@pytest.mark.parametrize(("designation", "piece", "textual"), [
+@pytest.mark.parametrize(("designation", "piece", "spaced"), [
     ("", ".1", False), ("2.1", "(b)", False), ("Termination", "(a)", True), ("", ".1", True), ("A", ".1", True)])
-def test_extending_tokens_reads_as_extending_the_designation(designation: str, piece: str, textual: bool) -> None:
-    tokens = extend_tokens([Lit(designation)] if designation else [], [Lit(piece)], textual=textual)
-    assert text_of(tokens) == extend(designation, piece, textual=textual)
+def test_extending_tokens_reads_as_extending_the_designation(designation: str, piece: str, spaced: bool) -> None:
+    tokens = extend_tokens([Lit(designation)] if designation else [], [Lit(piece)], spaced=spaced)
+    assert text_of(tokens) == extend(designation, piece, spaced=spaced)
 
 
 def test_tokens_keep_the_owner_of_each_counter() -> None:
@@ -122,7 +122,8 @@ def test_a_label_shows_the_section_when_the_filled_label_has_its_counter() -> No
     # a ref that holds the section puts it in every `{path}` below, not in a label that shows only its own counter
     assert shows_section("{path}", ["{section}{n}", "({n})"], 1)
     assert not shows_section("({n})", ["{section}{n}", "({n})"], 1)
-    assert shows_section("{section}.{n}", [".{n}"], 0, textual=True)
+    # under the none scheme a section has no number to show: a section-qualified count stands alone (§13.2)
+    assert not shows_section("{section}.{n}", [".{n}"], 0, textual=True)
 
 
 def test_split_level_text() -> None:

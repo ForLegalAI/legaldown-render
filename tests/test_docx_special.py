@@ -143,7 +143,7 @@ def test_the_children_of_a_later_alternative_are_numbered_by_a_num_of_their_own(
 
 
 @pytest.mark.ooxml_schema
-@pytest.mark.parametrize("name", ["alternatives", "alternatives in threes", "qualified", "level five", "nested titles"])
+@pytest.mark.parametrize("name", ["alternatives", "alternatives in threes", "qualified", "level five"])
 @pytest.mark.parametrize("settings", [{"style": "continental"}, {}, {"overrides": {"numbering.scheme": "none"}},
                                       {"style": "continental", "overrides": {"paragraphs.numbered": True}}])
 def test_documents_with_alternatives_and_items_on_the_heading_list_validate(name: str, settings: dict) -> None:

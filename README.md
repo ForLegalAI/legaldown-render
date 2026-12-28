@@ -7,7 +7,7 @@
 **Turn a LegalDown document into HTML, plain text or a Word document, with section numbers, cross-references,
 defined terms, and formatted values all generated at render time.**
 
-Targets specification **v0.2** · Conformance level **Rendering** · HTML, text and Word (DOCX) output, PDF planned
+Targets specification **v0.3** · Claim **Render, one file** · HTML, text and Word (DOCX) output, PDF planned
 
 </div>
 
@@ -20,10 +20,10 @@ reference text, or formatted values. The source says `{{ref: late-payment}}`, an
 turns it into "4.2(b)" with a link. This package is that renderer:
 
 🔢 **Numbers** sections, list items, and paragraphs under a configurable scheme (§13.1, §13.2).
-References to items resolve to designations such as "2.1(b)".
+References to items resolve to designations such as "2.1(b)", and one that would read like another is reported.
 
-🔗 **Resolves** cross-references, defined terms, parties, sides, and attachment references into
-display text with links (§13.3–§13.5).
+🔗 **Resolves** cross-references, defined terms, parties, and attachment references into
+display text with links (§13.3, §13.4).
 
 🌍 **Formats** dates, money, and durations for a locale chosen at render time. A Czech locale
 gives "1. června 2026", "10 000,00 Kč", and "12 měsíců", and amounts are never rounded (§10).
@@ -33,16 +33,16 @@ continental one without editing the text (§13.7).
 
 📝 **Shows templates as templates, or fills them in.** Without answers, conditional clauses are
 marked, every `{{choose:}}` phrase is shown, drafting notes are styled, and placeholders render as
-blanks. With an answers set, the template is assembled and the finished document rendered (§15.8).
+blanks. With an answers set, the template is assembled and the finished document rendered (§T8).
 
-📎 **Includes the schedules.** LegalDown attachment files are rendered after the body, numbered on their
-own or continuing, with references across the files such as "Schedule 1: Pricing, 2.1" (§13.8).
+📎 **Includes the schedules.** LegalDown attachment files are rendered after the body, each numbered on its
+own, with references across the files such as "2.1 (Schedule 1: Pricing)" (§13.8).
 
 🚩 **Never hides a problem.** Anything unresolved renders as a visible marker, such as
 `[BROKEN REF: id]`, and is reported with the specification's stable rule id. Nothing is dropped
-silently (§17.5).
+silently (§13.5, §17.2).
 
-Parsing and Core validation come from
+Parsing and validation come from
 [`legaldown-validator`](https://github.com/ForLegalAI/legaldown-validator), the reference parser.
 This package never reimplements the LegalDown grammar.
 
@@ -68,7 +68,7 @@ legaldown-render contract.lgd --attachments -o contract.docx    # with the conte
 legaldown-render contract.lgd --strict                          # refuse if the document has errors
 legaldown-render contract.lgd --root . --strict                 # file references may not leave this directory
 legaldown-render upload.lgd --untrusted --root uploads/ --style continental   # a document you did not write
-legaldown-render contract.lgd --final --strict                  # refuse if blanks or template constructs remain
+legaldown-render contract.lgd --final                           # for signature: refuse if errors, blanks or template constructs remain
 legaldown-render template.lgd --answers answers.yaml -o nda.html # fill in a template, then render it
 legaldown-render contract.lgd --fragment --id-prefix ld-       # an <article> to embed: id="ld-scope", href="#ld-scope"
                                                                 # (its CSS: writers.stylesheet(style, standalone=False), see "Python")
@@ -76,25 +76,26 @@ legaldown-render --print-style --style continental              # every setting,
 ```
 
 `--root DIR` sets the document root (§2.3): a file reference that leaves it (an `{{include:}}`
-path, an attachment's, `amends`, `supersedes`, a translation's, an image's) is the Error
+path, an attachment's, `amends`, a translation's, an image's) is the Error
 `path-outside-root`, and the file is not used. Paths that are not relative (a URI scheme, an absolute
-path, a Windows drive) are the Error `path-not-relative` with or without a root. None of these files is ever
+path, a Windows drive, a backslash) are the Error `path-not-relative` with or without a root. None of these files is ever
 read or fetched, but for the LegalDown attachments with `--attachments`, and the check is lexical, so symbolic links are not followed. The document must be
 inside DIR (exit 2 otherwise); standard input counts as at DIR itself. Set a root when you render documents
 you do not control: without one, `../` is allowed (§2.3 defines no default).
 
 `--attachments` reads the document's LegalDown attachment files (`attachments[].file`, `.lgd`) from its own directory and
-renders them after the body. Without it, and for any other attachment, the title and the file name are shown. Whether
-their sections are numbered from 1 or go on from the body is the style's (`attachments.numbering`).
+renders them after the body. Without it, the title is shown with `[NOT PROCESSED: attachment path]` below it, which
+`--final` refuses. For an attachment of another format, such as a PDF, the title and the file name are shown.
 
-`--locale` sets how dates, money, and durations are formatted. The words the renderer generates
-(such as "Represented by" or "Signatures") follow the document's `language` (§13.7), whatever the locale.
+`--locale` sets how dates, money, and durations are formatted, within the document's `language`: `en-GB` for a document in
+English. A locale of another language is not used (§10.1), with the Warning `render-locale-fallback`. The words the
+renderer generates (such as "Represented by" or "Signatures") follow the `language` too (§13.7).
 
 Diagnostics go to stderr, one per line, as `file:line: level: [rule] message` (the line is that of
 the block or heading they are in, or of the frontmatter key they are about; see CONFORMANCE.md).
 The exit code is 0 when the document
-rendered, even if it has errors (they show as markers), 1 when rendering was refused (strict mode,
-or a template that cannot be assembled with its answers) or the document or answers file cannot be
+rendered, even if it has errors (they show as markers), 1 when rendering was refused (errors under `--strict` or
+`--final`, or a template that cannot be assembled with its answers) or the document or answers file cannot be
 read (a document that is not UTF-8 included) or the output file cannot be written, 2 for an invalid
 style, setting, or usage (a document outside `--root` too), and 70 for an internal error (a bug to report).
 
@@ -134,8 +135,8 @@ document outside the root raises `OptionsError`. For example, a hosting service 
 uploaded text:
 `render(text, document_root="/srv/docs/tenant-1")`.
 Problems in the document never raise. Only an invalid style (`StyleError`), an unknown output
-format or a document outside its root (`OptionsError`), an unreadable document (`DocumentError`), strict mode, or a template that
-cannot be assembled with its answers (`RenderRefused`) do. All of them are `RenderError`s, and
+format or a document outside its root (`OptionsError`), an unreadable document (`DocumentError`), an error in the
+document under `strict` or `final`, or a template that cannot be assembled with its answers (`RenderRefused`) do. All of them are `RenderError`s, and
 `StyleError` and `OptionsError` are also `ValueError`s. They can be pickled, so they cross process
 boundaries (`multiprocessing`, `concurrent.futures`) intact. `overrides=` takes dotted settings and
 may not contain `version` or `extends`, so `overrides=legaldown_render.style.style_to_dict(style)` must drop those two keys.
@@ -169,8 +170,7 @@ not isolate the document from the host's own CSS, so a reset that styles `h1`, `
 unclassed elements too. `html_id_prefix=` (`--id-prefix`) puts a prefix before
 every `id` and every in-document `#` link of the output (`"ld-"` makes `id="scope"` `id="ld-scope"`, and
 `href="#def:fee"` `href="#ld-def:fee"`), so that the document's anchors cannot collide with the page's own. It is an ASCII letter and then letters,
-digits, `-` and `_` (an `OptionsError` otherwise). A link the author wrote as `#…` is prefixed when it names an anchor
-of the document (a bare `#`, or an id of the host page, stays as written), and
+digits, `-` and `_` (an `OptionsError` otherwise), and
 `result.tree` keeps the anchors without it. The anchors themselves may contain `:`, which a CSS selector must
 escape (`#ld-def\:fee`).
 
@@ -187,7 +187,7 @@ cached result of a field, so the document reads right before any field is update
 ([ADR 0008](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/decisions/0008-docx-word-native.md)).
 
 **What is written.** The same document the HTML shows, in the same order: the title block (header rows and parties),
-the table of contents, the sections, the attachments (a heading, and each one's title with its content or a placeholder) and the signature blocks.
+the table of contents, the sections, the attachments (a heading, and each one's title with its content or the name of its file) and the signature blocks.
 Paragraphs, lists, quotes, drafting notes and the template view's condition labels, code, tables with a repeated header
 row, rules, links, defined terms, blanks and choices have Word styles generated from the style template, so a change to
 a style in Word applies everywhere. The page size, margins, fonts and colours are the style's, and the file carries the
@@ -224,14 +224,14 @@ the numbers and references right, as cached, and the contents without page numbe
 with the line (the rules are listed in [the conformance notes](https://github.com/ForLegalAI/legaldown-render/blob/main/CONFORMANCE.md#docx-output-136)):
 
 - A cross-reference that Word's fields cannot compose (a number with punctuation around its counter that the reference
-  leaves out, say, or the number of a heading level the document skips) is written as its text: right when the file is
+  leaves out, say) is written as its text: right when the file is
   opened, but it does not follow edits.
 - Where Word draws a number differently (letters past 26, Roman numerals from 4000, a label that shows the section's
   number on a list that cannot carry it), or restarts a list by a fixed setting instead of by structure, the file is
   right when it is opened and does not follow every edit made in Word.
-- Alternatives that share a number (§15.8, in the template view) show it as a field of the first: deleting the first in
+- Alternatives that share a number (§T8, in the template view) show it as a field of the first: deleting the first in
   Word breaks the others. Render with the answers or condition values to get a final document.
-- An image is shown as its alt text: no file is read (§2.3, §17.6).
+- An image is shown as its alt text: no image file is read (§2.3, §8.7).
 - CI checks every part against the ISO/IEC 29500 schemas and opens the documents in LibreOffice, which updates the
   fields and is compared with the plain-text output. It cannot run Word, so the maintainers check the golden documents
   in Word before a release ([the checklist](https://github.com/ForLegalAI/legaldown-render/blob/main/.github/PUBLISHING.md)).
@@ -240,8 +240,8 @@ with the line (the rules are listed in [the conformance notes](https://github.co
 
 ## Rendering documents you did not write
 
-Document source never becomes HTML or CSS: raw HTML is not emitted, every text and attribute is
-escaped, and a link is made only for an allow-listed scheme. What a service that renders its users'
+Document source never becomes HTML or CSS: raw HTML is printed as text, every text and attribute is
+escaped, and a link is made only for `http`, `https`, `mailto` and `tel` addresses. What a service that renders its users'
 uploads must add is a boundary for files and a style it does not take on trust:
 
 ```python
@@ -266,7 +266,7 @@ Without the option a style is the operator's own: it may be a file and may carry
 value that could leave its place in the stylesheet (`/*`, `</`, a backslash, a control character) or
 `</style` in `html.extra_css` is refused in every mode. Even so, choose the style yourself
 rather than passing on what a user sends. `--untrusted` does not limit what the document can ask of
-the machine beyond file references (nothing is read at Rendering level) or how large it may be:
+the machine beyond file references (no file is read but the attachments `resolve` returns) or how large it may be:
 set your own limits on size and time.
 
 ## Styles and preferences
@@ -301,7 +301,7 @@ articles, 2.1-style items, numbered paragraphs), and `outline` (I. / A. / 1. / a
 | [Architecture](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/architecture.md) | The pipeline, the render tree, the package layout, and testing |
 | [The render tree](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/render-tree.md) | `RenderResult.tree`, the public node types, and what may change between releases |
 | [Styles and preferences](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/style-templates.md) | The style format, layering, and every setting |
-| [Conformance](https://github.com/ForLegalAI/legaldown-render/blob/main/CONFORMANCE.md) | What the Rendering level requires, and what is covered |
+| [Conformance](https://github.com/ForLegalAI/legaldown-render/blob/main/CONFORMANCE.md) | What the claim "Render, one file" requires, and what is covered |
 | [Roadmap](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/roadmap.md) | Milestones, and the changes needed upstream |
 | [Decision records](https://github.com/ForLegalAI/legaldown-render/blob/main/docs/decisions/) | Why the main choices were made |
 

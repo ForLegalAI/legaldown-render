@@ -64,29 +64,52 @@ class Numbering:
 
 @dataclass(frozen=True, slots=True)
 class Enumeration:
-    """List enumeration (§13.2)."""
+    """List enumeration (§13.2). A list inside a block quote is reproduced as
+    written, whatever these settings say (§8.4)."""
 
-    #: False keeps plain bullets; items then have no designation, and a
-    #: ``{{ref:}}`` to an item anchor falls back to its section's number with
-    #: a ``ref-not-enumerated`` Warning (§6.3).
+    #: False keeps plain bullets. A list that holds the target of a
+    #: ``{{ref:}}`` is still enumerated, in the default formats: the reference
+    #: needs a designation (§13.2).
     enabled: bool = True
-    #: Formats by nesting depth, cycling when a list is nested deeper.
+    #: Formats by nesting depth, cycling when a list is nested deeper. Under
+    #: ``numbering.scheme: mixed``, whose headings use the same sequence, a
+    #: list goes on where the heading of its section stops: in section 1(a)
+    #: its first level is (i).
+    #:
+    #: A first format with ``{section}`` in its label (``{section}.{n}``)
+    #: numbers the first-level items with the section's number, 5.1, 5.2, ...,
+    #: through the whole section; the levels below take the formats after it,
+    #: and so does the first level of a section that has subsections, whose
+    #: numbers those are, and of the preamble (§13.2).
     levels: tuple[LevelFormat, ...] = (
         LevelFormat("lower-alpha", "({n})", "({n})"),
         LevelFormat("lower-roman", "({n})", "({n})"),
         LevelFormat("upper-alpha", "({n})", "({n})"),
+        LevelFormat("decimal", "({n})", "({n})"),
+        LevelFormat("upper-roman", "({n})", "({n})"),
     )
     #: Ordered lists are always renumbered — numbers in the source are not
     #: authoritative (§13.2). ``renumber`` shows ``1.``, ``2.``, …;
     #: ``enumerate`` applies ``levels`` as for unordered lists.
     ordered: Literal["renumber", "enumerate"] = "renumber"
 
+    @property
+    def levels_used(self) -> bool:
+        """Whether ``levels`` format anything: where no list is enumerated but one that a reference needs, that one takes
+        the default formats."""
+        return self.enabled or self.ordered == "enumerate"
+
 
 @dataclass(frozen=True, slots=True)
 class Paragraphs:
-    """Numbering of the top-level paragraphs in a section (§13.2)."""
+    """Numbering of the top-level paragraphs in a section (§13.2). While it
+    is off, a ``{{ref:}}`` to a paragraph is an Error (``ref-not-enumerated``)."""
 
     numbered: bool = False
+    #: A label with ``{section}`` gives a paragraph the section's number: 5.1,
+    #: 5.2, ... In a section with subsections, whose numbers those are, the
+    #: paragraphs are (1), (2), ... instead. Not together with such a format
+    #: in ``enumeration.levels``: the numbers would be the same.
     format: LevelFormat = LevelFormat("decimal", "{section}.{n}", ".{n}")
 
 
@@ -97,12 +120,11 @@ class References:
     #: ``{designation}`` is the target's number ("4.2", "4.2(b)"), or its
     #: heading text under the ``none`` scheme.
     format: str = "{designation}"
-    #: How a reference reads whose target is in another file than the
-    #: reference, where each attachment is numbered on its own
-    #: (``attachments.numbering: restart``): ``{scope}`` is the title of the
-    #: attachment the target is in, or of the document, and ``{reference}`` the
-    #: reference as ``format`` writes it.
-    scoped: str = "{scope}, {reference}"
+    #: How a reference reads between the main body and an attachment, or two
+    #: attachments, each of which is numbered on its own (§13.8):
+    #: ``{scope}`` is the title of the attachment the target is in, or of the
+    #: document, and ``{reference}`` the reference as ``format`` writes it.
+    scoped: str = "{reference} ({scope})"
 
 
 TextStyle = Literal["bold", "italic", "underline", "small-caps", "plain"]
@@ -110,17 +132,21 @@ TextStyle = Literal["bold", "italic", "underline", "small-caps", "plain"]
 
 @dataclass(frozen=True, slots=True)
 class Definitions:
-    """How defined terms look (§7.2). Quotation marks are never rendered."""
+    """How defined terms look (§7.2)."""
 
     #: The defining occurrence, ``"Services" {{def:}}``.
     style: TextStyle = "bold"
+    #: Print the quotation marks around a term where it is defined, as they
+    #: are written. False leaves them, and the spacing inside them, out: the
+    #: ``style`` alone then shows the definition.
+    quotation_marks: bool = True
     #: Every ``{{term:}}`` reference.
     term_style: TextStyle = "plain"
 
 
 @dataclass(frozen=True, slots=True)
 class Values:
-    """Formatting of field specs (§10, §13.5)."""
+    """Formatting of values (§10)."""
 
     #: ``short``, ``medium``, ``long``, ``full``, or a CLDR date pattern.
     date: str = "long"
@@ -138,10 +164,9 @@ class Placeholders:
     #: The blank's text. It may hold ``{id}`` (the placeholder id), ``{name}``
     #: (the id as words: ``purchase-price`` is "Purchase price") and
     #: ``{prompt}`` (the declared question's prompt, else ``{name}``), so that
-    #: ``"[{name}]"`` labels each blank; any other braces are text. A blank's
-    #: ``note=`` is never shown (§10.1, §13.5 rule 4).
+    #: ``"[{name}]"`` labels each blank; any other braces are text.
     blank: str = "[_____]"
-    #: Show the question's ``prompt`` next to the blank (§15.8).
+    #: Show the question's ``prompt`` next to the blank (§T8).
     show_prompt: bool = False
 
 
@@ -149,22 +174,24 @@ class Placeholders:
 class TitleBlock:
     """The block under the document title."""
 
+    #: The parties block (§3.6). Without it the Warning
+    #: ``render-parties-omitted`` says that the document has parties the output does not show.
     parties: bool = True
-    effective_date: bool = True
+    #: The frontmatter fields ``effective_date`` and ``version``, which the
+    #: specification gives no meaning (§3.7).
+    effective_date: bool = False
     version: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class Attachments:
-    """Attachments rendered after the body (§13.8). An attachment whose file is
-    not read renders as a titled placeholder."""
+    """Attachments, rendered after the body (§13.8)."""
 
-    #: What is done with an attachment whose file is not read; the content of
-    #: one that is read is always shown.
+    #: What is done with an attachment that is no LegalDown file, such as a
+    #: PDF: ``placeholder`` shows a slip sheet with its title and the name of
+    #: its file; ``omit`` leaves it out, which the Warning
+    #: ``content-not-rendered`` says. A LegalDown attachment is always shown.
     render: Literal["placeholder", "omit"] = "placeholder"
-    #: The numbers of a LegalDown attachment's sections: from 1 in each, or on
-    #: from those before it.
-    numbering: Literal["restart", "continue"] = "restart"
     separator: Literal["page-break", "rule", "none"] = "page-break"
 
 
@@ -182,9 +209,10 @@ class Contents:
 
 @dataclass(frozen=True, slots=True)
 class Signatures:
-    """Generated signature blocks (§2.2). The document's
-    ``include_signatures: false`` always wins."""
+    """Generated signature blocks (§2.2), one for every party that signs."""
 
+    #: False leaves them out; the Warning ``render-signatures-omitted`` says so
+    #: where a party signs.
     enabled: bool = True
     #: Start the signature blocks on a new page (HTML in print, DOCX).
     page_break_before: bool = False
@@ -192,7 +220,7 @@ class Signatures:
 
 @dataclass(frozen=True, slots=True)
 class TemplateView:
-    """How a template renders without answers (§15.8)."""
+    """How a template renders without answers (§T8)."""
 
     #: Between the phrases of a ``{{choose:}}``: ``[a / b]``.
     choice_separator: str = " / "
@@ -231,8 +259,6 @@ class Labels:
     #: Between a label and its value ("Name: ..."); French puts a no-break
     #: space before the colon.
     colon: str | None = None
-    #: ``{file}`` is the attachment's declared file.
-    attachment_file: str | None = None
     signatures: str | None = None
     signature_date: str | None = None
     signature_place: str | None = None
@@ -477,8 +503,9 @@ class Style:
     name: str = "default"
     #: The template this one builds on; resolved by the loader.
     extends: str | None = None
-    #: The formatting locale (§10.1), e.g. ``en-US`` or ``cs-CZ``. ``None``
-    #: uses the document's ``language`` as a hint, as §10.1 allows.
+    #: The formatting locale (§10.1), e.g. ``en-US`` or ``cs-CZ``: the region
+    #: and the format within the document's ``language``. One of another language
+    #: is not used, and ``None`` is the ``language`` alone.
     locale: str | None = None
     numbering: Numbering = field(default_factory=Numbering)
     enumeration: Enumeration = field(default_factory=Enumeration)
@@ -546,18 +573,16 @@ SCOPED_REFERENCE = TemplateFields(
     frozenset({"scope", "reference"}), frozenset({"scope", "reference"}),
     "a reference into another file must say which file and where in it (§13.3)"
 )
-#: Labels are plain words, except for the two that carry a value.
+#: Labels are plain words, except for those that carry a value.
 LABEL_FIELDS: dict[str, TemplateFields] = {
     "condition": TemplateFields(
-        frozenset({"condition"}), frozenset({"condition"}), "a conditional unit's condition must be shown (§15.8)",
+        frozenset({"condition"}), frozenset({"condition"}), "a conditional unit's condition must be shown (§T8)",
         empty_falls_back=True,  # Resolver._condition: ``self.labels.condition or "{condition}"``
     ),
-    # Resolver: ``self.labels.attachment_file or "{file}"``; it requires nothing, so the fallback is moot.
-    "attachment_file": TemplateFields(frozenset({"file"}), empty_falls_back=True),
 }
 _SHOWS_QUESTION = frozenset({"question", "condition"})
 _SHOWS_ANSWER = frozenset({"answer", "condition"})
-_CONDITION_WHY = "a conditional unit's condition must be shown (§15.8)"
+_CONDITION_WHY = "a conditional unit's condition must be shown (§T8)"
 #: One shape of condition each (``q``, ``!q``, ``q:v``, ``!q:v``): it must name the question, and the
 #: choice ones the answer, or show the condition as written. An empty one shows the bare condition
 #: (``Resolver._condition``), as ``labels.condition`` does.
@@ -585,6 +610,24 @@ def fill_blank(template: str, values: dict[str, str]) -> str:
     return _BLANK_FIELD_RE.sub(lambda match: values[match.group(1)], template)
 
 
+def section_qualified(level: LevelFormat) -> bool:
+    """Whether *level*, of first-level items or of paragraphs, numbers them with the number of their section, "5.1"
+    (§13.2): ``{section}``, or ``{path}`` with a reference that follows the section's number after a period."""
+    return "{section}" in level.label or "{path}" in level.label and level.ref.startswith(".")
+
+
+def qualified_items(enumeration: Enumeration) -> LevelFormat | None:
+    """The format of section-qualified first-level list items, None when *enumeration* has none."""
+    return enumeration.levels[0] if enumeration.levels and section_qualified(enumeration.levels[0]) else None
+
+
+def enumeration_levels(enumeration: Enumeration) -> tuple[LevelFormat, ...]:
+    """The formats lists take in turn by nesting depth, without a section-qualified first one; the default ones
+    where *enumeration* has none left."""
+    levels = enumeration.levels[1:] if qualified_items(enumeration) else enumeration.levels
+    return levels or Enumeration().levels
+
+
 def _unused(fields: TemplateFields) -> TemplateFields:
     """*fields* for a setting the style does not use: a typo is still a typo,
     but nothing is missing from a setting nothing reads."""
@@ -595,17 +638,18 @@ def template_settings(style: Style) -> Iterator[tuple[str, str, TemplateFields]]
     """Every text template setting of *style* that has been set and substitutes
     fields, as ``(key path, template, fields)``. A label left unset (``None``)
     takes a built-in one, which is correct by construction. A plain label
-    (``labels.*`` but ``condition`` and ``attachment_file``) substitutes
+    (``labels.*`` but those of a condition) substitutes
     nothing, so braces in it are text and it is not listed.
 
     A ``ref`` that is not in use does not have to tell its units apart: the
     heading levels' under ``numbering.scheme: none`` (a reference shows the
     heading text, §13.3), the item levels' when lists are not enumerated
-    (``enumeration.enabled: false`` and ``ordered: renumber``), the
+    (``enumeration.enabled: false`` and ``ordered: renumber``, where a list
+    that a reference needs enumerated takes the default formats), the
     paragraph's unless ``paragraphs.numbered``. Their fields are still checked
     for typos."""
     numbered = style.numbering.scheme != "none"
-    enumerated = style.enumeration.enabled or style.enumeration.ordered == "enumerate"
+    enumerated = style.enumeration.levels_used
     for name, kind_label, kind_ref, in_use in (
         ("numbering", HEADING_LABEL, HEADING_REF, numbered),
         ("enumeration", ITEM_LABEL, ITEM_REF, enumerated),

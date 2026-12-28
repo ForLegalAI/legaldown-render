@@ -24,7 +24,7 @@ from legaldown_render.writers.docx import ooxml, package, styles
 from legaldown_render.writers.docx.headers import template_runs
 
 W = f"{{{W_NS}}}"
-SOURCE = ("---\nlegaldown: '0.2'\ntitle: Services Agreement\nsubtitle: A subtitle\nlanguage: cs\nversion: '2.1'\n"
+SOURCE = ("---\nlegaldown: '0.3'\ntitle: Services Agreement\nsubtitle: A subtitle\nlanguage: cs\nversion: '2.1'\n"
           "effective_date: 2026-03-04\n---\n\nPreamble text.\n\n# First {#first}\n\nBody *one*.\n\n## Nested\n\n"
           "- item a\n- item b\n\n> quoted\n\n```\ncode 1\ncode 2\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n")
 
@@ -349,13 +349,14 @@ def test_the_date_follows_the_style_and_the_locale() -> None:
 
 
 def test_a_version_or_date_that_holds_directives_reads_as_the_title_block_shows_it() -> None:
-    source = "---\ntitle: T\nversion: 'v {{date: 2026-03-04}} {{placeholder: v}}'\neffective_date: '{{date: 2026-01-02}}'\n---\n# A\n"
+    """The values of the frontmatter are text (§3.2): what looks like a directive is printed as written."""
+    source = "---\ntitle: T\nversion: 'v {{date: 2026-03-04}}'\neffective_date: 'on {{date: 2026-01-02}}'\n---\n# A\n"
     overrides = {"page.footer.center": "[{version}|{date}]", "title_block.version": True}
     result = render(source, format="docx", overrides=overrides)
     footer = xml(parts(result.binary)["word/footer1.xml"])
-    assert texts(footer) == ["[v March 4, 2026 [_____]|January 2, 2026]"]
+    assert texts(footer) == ["[v {{date: 2026-03-04}}|on {{date: 2026-01-02}}]"]
     shown = {label: plain_text(value) for label, value in result.tree.header}
-    assert shown["Version"] == "v March 4, 2026 [_____]"  # the same text the title block has
+    assert shown["Version"] == "v {{date: 2026-03-04}}"  # the same text the title block has
 
 
 def test_the_tree_carries_version_and_date_whether_or_not_the_title_block_shows_them() -> None:
@@ -367,9 +368,9 @@ def test_the_tree_carries_version_and_date_whether_or_not_the_title_block_shows_
 
 
 def test_the_title_is_the_same_text_in_the_body_the_properties_and_the_footer() -> None:
-    source = "---\ntitle: '  A {{date: 2026-03-04}} B  '\n---\n# A\n"
+    source = "---\ntitle: '  A {{x}} B  '\n---\n# A\n"
     contents = docx(source, overrides={"page.footer.center": "{title}"})
-    expected = "A March 4, 2026 B"
+    expected = "A {{x}} B"
     assert texts(xml(contents["word/document.xml"]))[0] == expected
     assert texts(xml(contents["word/footer1.xml"])) == [expected]
     assert xml(contents["docProps/core.xml"])[0].text == expected
@@ -409,7 +410,7 @@ def test_app_properties_name_the_program() -> None:
 
 
 def test_the_body_without_a_plan_has_the_title_headings_and_text_and_no_numbers() -> None:
-    contents = docx()
+    contents = docx(overrides={"title_block.effective_date": True})
     body = xml(contents["word/document.xml"]).find(f"{W}body")
     styles_used = [(p.find(f"{W}pPr/{W}pStyle").get(f"{W}val") if p.find(f"{W}pPr/{W}pStyle") is not None else None,
                     texts(p)[0]) for p in body.iter(f"{W}p")]
@@ -562,6 +563,7 @@ def test_a_relationship_target_is_a_valid_uri_or_none(url: str, expected: str | 
     "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "file:///etc/passwd", "ms-msdt:/id PCWDiagnostic",
     "ms-word:ofe|u|https://x/a.docx", "data:text/html,x", "vbscript:x", "//evil.example/x", "///x", "\\\\host\\share",
     "\\host", "https://e/a\\b", "relative/path", "../up", "#fragment", "?q=1", "C:\\x", "localhost:8080", "",
+    "ftp://e/f", "urn:isbn:0451450523", "sms:+1555",
 ])
 def test_a_hyperlink_relationship_is_refused_for_what_is_not_a_link(url: str) -> None:
     """The HTML writer's rule (is_link_target), and more: no relative target and no //host,
@@ -569,8 +571,7 @@ def test_a_hyperlink_relationship_is_refused_for_what_is_not_a_link(url: str) ->
     assert package.Relationships().add_external(url) is None
 
 
-@pytest.mark.parametrize("url", ["https://example.com", "http://e/x", "mailto:a@example.com", "tel:+420123456789",
-                                 "ftp://e/f", "urn:isbn:0451450523", "sms:+1555"])
+@pytest.mark.parametrize("url", ["https://example.com", "http://e/x", "mailto:a@example.com", "tel:+420123456789"])
 def test_a_hyperlink_relationship_is_made_for_a_link_scheme(url: str) -> None:
     assert package.Relationships().add_external(url) == "rId1"
 
@@ -645,10 +646,10 @@ def test_the_planners_findings_follow_the_renderers_in_the_order_of_their_lines_
 
 
 def test_the_planners_findings_are_ordered_with_the_renderers_own_by_line() -> None:
-    source = FRONT + "# A\n\n" + "- r\n" * 30 + "\nA [link](javascript:alert) here.\n"
+    source = FRONT + "# A\n\n" + "- r\n" * 30 + "\nAn image ![](/z.png) here.\n"
     result = render(source, format="docx")
-    found = [(d.rule, d.line) for d in result.diagnostics if d.rule.startswith("render-")]
-    assert [rule for rule, _ in found] == ["render-docx-letter-overflow", "render-link-refused"]
+    found = [(d.rule, d.line) for d in result.diagnostics if d.rule in ("render-docx-letter-overflow", "content-not-rendered")]
+    assert [rule for rule, _ in found] == ["render-docx-letter-overflow", "content-not-rendered"]
     assert found[0][1] < found[1][1]
 
 
@@ -847,10 +848,10 @@ GOLDEN = {
     '_rels/.rels': 'd6f21829c0081670bdb417d3e3f644b81134a121e074fb153c7686faaa8b167b',
     'docProps/core.xml': '159ed0e537106ab29739fd357a5f6d89a2c0b0154daefd4c13d878bd16dff47e',
     'docProps/app.xml': 'b285204d159fd58da80b6a0242cef523448f9c3a598b357b15faf4627160dcc3',
-    'word/document.xml': '209c109d2ef6a3a73d38a9fe9bf4010c1e6496c81a65a45ce32602d45e7fa7b5',
+    'word/document.xml': '5ed686def5d57aabb16cc6398d1d83f3a638732f089760006b0015dcda25b701',
     'word/_rels/document.xml.rels': 'ada136c2e7d05a317579c9503c1f0dd8dfaa8f0cce687df86fe59e36d5fa5d57',
     'word/styles.xml': '9ebd8010afa87f0f2adc39d5d02b344a687a973862b4932a6687e26c67d03507',
-    'word/numbering.xml': '368f179b5e26a34c1f23db597966dfd96b43dc96801a9a7ded728c379db07f59',
+    'word/numbering.xml': 'e7fb797feb08f74e758ddc8b6ee1c095c958522c68ad16d2dd3b73d256f97ffd',
     'word/settings.xml': 'b3c72bc5720862c1a9c1449d89903673777f30df6ff38ceb23da73e21cad22e1',
     'word/footer1.xml': 'e693781f92e5a7ccf747fd2ed3facb627e448f389b021882cac589d746aa709b',
 }

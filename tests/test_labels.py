@@ -9,18 +9,17 @@ from legaldown_render import render
 from legaldown_render.style.labels import BUILTIN_LABELS
 
 DOCUMENT = """---
-legaldown: "0.2"
+legaldown: "0.3"
 title: T
 language: {language}
-sides:
-  - name: s1
-    parties:
-      - name: a
-        type: natural_person
-        legal_name: Jan Novak
-        identification_number: "800101/1234"
-        representatives:
-          - {{name: Eva, title: Jednatel}}
+parties:
+  - id: a
+    type: natural_person
+    legal_name: Jan Novak
+    identification_number: "800101/1234"
+    representatives:
+      - name: Eva
+        title: Jednatel
 ---
 # A
 """

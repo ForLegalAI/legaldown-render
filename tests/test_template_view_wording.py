@@ -1,8 +1,7 @@
 """Template view wording (#15): blanks labelled from their id or their
 question's prompt (``placeholders.blank`` fields), and condition labels for
 each shape of condition (``labels.condition_true`` and the others). Nothing
-changes unless a style sets them; a blank's ``note=`` is never shown
-(§10.1, §13.5 rule 4)."""
+changes unless a style sets them."""
 from __future__ import annotations
 
 import pytest
@@ -34,7 +33,7 @@ questions:
 BODY = """
 # Fees {{#fees}}
 
-The fee is {{{{placeholder: fee, currency=EUR, note=Agreed in the term sheet}}}}, from
+The fee is {{{{placeholder: fee, note=Agreed in the term sheet}}}}, from
 {{{{placeholder: start}}}}, for {{{{placeholder: purchase-price}}}}.
 
 VAT is added. {{when=vat}}
@@ -107,7 +106,7 @@ def test_a_blank_is_filled_in_one_pass() -> None:
 
 
 def test_a_blank_with_fields_always_shows() -> None:
-    """§13.5 rule 6 is judged on the filled text: ``{id}`` alone is never empty."""
+    """§13.5 is judged on the filled text: ``{id}`` alone is never empty."""
     assert "The fee is fee," in text(template(), **{"placeholders.blank": "{id}"})
     assert "The fee is [TBD: fee]," in text(template(), **{"placeholders.blank": " "})
 
@@ -118,11 +117,11 @@ def test_a_frontmatter_blank_is_labelled_too() -> None:
     assert "Consulting Agreement with [The client's name]" in output
 
 
-def test_a_labelled_blank_in_a_heading_reads_in_a_reference_under_the_none_scheme() -> None:
+def test_a_blank_in_a_heading_is_no_blank() -> None:
+    # §4.1: a heading is plain text, so that it reads the same whatever fills the blank.
     source = "---\ntitle: T\n---\n\n# Price of {{placeholder: price}} {#price}\n\nSee {{ref: price}}.\n"
     output = text(source, **{"numbering.scheme": "none", "placeholders.blank": "[{name}]"})
-    assert "Price of [Price]" in output
-    assert "See Price of [Price]." in output
+    assert "See Price of [INVALID DIRECTIVE: placeholder]." in output
 
 
 def test_a_labelled_blank_may_wrap_in_html() -> None:
@@ -189,10 +188,10 @@ def test_a_value_without_a_choice_label_shows_the_value() -> None:
     assert "[Only if: forum = courts]" in text(source, **READABLE)
 
 
-def test_an_invalid_condition_takes_the_condition_label() -> None:
+def test_an_invalid_condition_is_printed_as_written() -> None:
     source = template().replace("{when=vat}", "{when=forum:nowhere}")
     result = render(source, format="text", style=load_style("default", overrides=READABLE))
-    assert "[Only if: forum:nowhere]" in result.output
+    assert "VAT is added. {when=forum:nowhere}" in result.output
     assert any(diagnostic.rule == "condition-invalid" for diagnostic in result.diagnostics)
 
 
@@ -272,7 +271,7 @@ def test_the_fill_functions_fill_in_one_pass() -> None:
 def test_a_conditional_attachment_takes_its_shape_label() -> None:
     source = template().replace("questions:\n", "attachments:\n  - id: schedule\n    title: Fee schedule\n"
                                 "    file: schedule.pdf\n    when: \"!forum:courts\"\nquestions:\n", 1)
-    assert "Fee schedule\n[Only if: forum ≠ State courts]\nFile: schedule.pdf" in text(source, **READABLE)
+    assert "Fee schedule\n[Only if: forum ≠ State courts]\nschedule.pdf" in text(source, **READABLE)
 
 
 @pytest.mark.parametrize(("placeholder", "name"), [("a--b", "A b"), ("price-2", "Price 2"), ("a-", "A"),

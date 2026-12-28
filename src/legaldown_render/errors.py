@@ -44,7 +44,7 @@ class DocumentError(RenderError):
 
 class RenderRefused(RenderError):
     """Rendering was refused: the document has errors and strict mode is on,
-    or a template could not be assembled with its answers (§15.7).
+    or a template could not be assembled with its answers (§T7).
     ``diagnostics`` holds every finding; ``reason`` is the message given when
     it was raised, or None for the strict-mode default."""
 

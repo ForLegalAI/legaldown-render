@@ -41,6 +41,7 @@ from ..tree import (
     TermRef,
     Text,
     Value,
+    image_text,
 )
 from ..urls import displayed_url, is_link_target
 
@@ -62,8 +63,7 @@ def _link_text(href: str, text: str) -> str:
     for prefix in _ADDRESS_SCHEMES:
         if url.lower().startswith(prefix):
             address = url[len(prefix):]
-    # An internal link has no URL worth printing; an autolink's text is its URL.
-    return text if url.startswith("#") or text in (url, address) else f"{text} <{url}>"
+    return text if text in (url, address) else f"{text} <{url}>"
 
 
 def _labelled(label: str, colon: str, value: str) -> str:
@@ -89,8 +89,8 @@ def inline_text(inlines: tuple[Inline, ...]) -> str:
                 parts.append(inline_text(children))
             case Link(href=href, children=children):
                 parts.append(_link_text(href, inline_text(children)))
-            case Image(children=children):
-                parts.append(inline_text(children))
+            case Image():
+                parts.append(inline_text(image_text(inline)))
             case Choice(options=options, separator=separator):
                 parts.append("[" + separator.join(options) + "]")
     return "".join(parts)
@@ -123,10 +123,11 @@ class TextWriter:
         if tree.header:
             chunks.append("\n".join(_labelled(label, tree.colon, inline_text(value)) for label, value in tree.header))
         for side in tree.sides:
-            lines = [inline_text(side.label)]
+            lines = [inline_text(side.label)] if side.label else []
+            indent = _INDENT if side.label else ""
             for party in side.parties:
-                lines.append(_INDENT + inline_text(party.name))
-                lines += [_INDENT + _labelled(label, tree.colon, inline_text(value)) for label, value in party.details]
+                lines.append(indent + inline_text(party.name))
+                lines += [indent + _labelled(label, tree.colon, inline_text(value)) for label, value in party.details]
             chunks.append("\n".join(lines))
         if tree.contents:
             lines = [tree.contents_label] if tree.contents_label else []
@@ -193,7 +194,7 @@ class TextWriter:
         """The lines of *block*, each item's label at *indent*. Everything
         else in an item, a nested list included, lines up with its text, which
         starts one column after the item's own label (or bullet): a condition
-        label (§15.8) does not move it. Blocks of an item are set apart by a
+        label (§T8) does not move it. Blocks of an item are set apart by a
         blank line, except that a nested list stays tight under the paragraph
         or list it follows. An item whose first block is not a paragraph (a
         nested list, table, code block or quote) has its label on a line of its
@@ -237,7 +238,8 @@ class TextWriter:
         return "\n".join(lines)
 
     def signature(self, signature: SignatureParty, labels: dict[str, str], colon: str) -> str:
-        lines = [inline_text(signature.side), inline_text(signature.name)]
+        lines = [inline_text(signature.side)] if signature.side else []
+        lines.append(inline_text(signature.name))
 
         def row(key: str, value: str = "", *, strip: str | None = " ") -> list[str]:
             # A blanked label leaves the value alone; a row with neither is

@@ -8,7 +8,7 @@ the tree gives each section, list item and top-level paragraph:
 * a unit's paragraph gets ``w:numPr`` when its :class:`~legaldown_render.resolve.docx_plan.UnitPlan`
   says it is ``explicit`` (a heading otherwise takes the numbering of its style), ``numId`` 0 and
   the segments of its :class:`~legaldown_render.resolve.docx_plan.AltNumber` for a later
-  alternative that shares a number (§15.8), and ``w:ind`` where the plan sets one;
+  alternative that shares a number (§T8), and ``w:ind`` where the plan sets one;
 * its bookmarks wrap the title or first paragraph's content, not the condition label or the
   alternative's number;
 * a list item whose first block is not a paragraph is an empty numbered paragraph, so that the
@@ -27,7 +27,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 from ...errors import InternalError
-from ...resolve.docx_plan import AltNumber, DocxPlan, UnitPlan, titles_that_lead_back
+from ...resolve.docx_plan import AltNumber, DocxPlan, UnitPlan
 from ...style.docx import MIN_PARAGRAPH_TWIPS, PageGeometry
 from ...tree import (
     AttachmentPart,
@@ -109,7 +109,7 @@ class Context:
     #: Where the text of a plain paragraph starts, in twips from the margin: the text of the list item
     #: it continues, or what the enclosing quotes and notes indent.
     left: int = 0
-    #: What the quotes and notes around a list item add to its own indent (§13.2).
+    #: What the quotes and notes around a list item add to its own indent, with that of the list item they are in.
     extra: int = 0
 
 
@@ -134,9 +134,7 @@ class BodyWriter:
         self._style_left = {QUOTE: self.matter_settings.quote_indent, DRAFTING_NOTE: NOTE_INDENT}
         abstracts = {abstract.id: abstract for abstract in plan.abstract_nums}
         self._levels = {num.id: abstracts[num.abstract_id].levels for num in plan.nums if num.abstract_id in abstracts}
-        circular = titles_that_lead_back(tree)
-        attachment_titles = {a.anchor: plain_text(a.title) for a in tree.attachments
-                             if a.anchor and a.anchor not in circular}
+        attachment_titles = {a.anchor: plain_text(a.title) for a in tree.attachments if a.anchor}
         #: Not known until a first, dry run has written the document: see :meth:`body`.
         self.inlines = InlineWriter(plan, relationships, bookmarks, None, attachment_titles, link_color)
         self.matter = MatterWriter(tree, plan, self.inlines, bookmarks, self.matter_settings)
@@ -209,13 +207,11 @@ class BodyWriter:
 
     def section(self, section: Section, under: int | None = None) -> list[ET.Element]:
         """The heading paragraph of *section* (``heading N``: the resolver has clamped the level to
-        1-5) and its blocks. The condition label (§15.8) is a run inside the heading, after the title,
+        1-5) and its blocks. The condition label (§T8) is a run inside the heading, after the title,
         so that Word's table of contents keeps it. *under* is the level of the title of the attachment the
         section is in (:meth:`annex`)."""
         level = min(max(section.level, 1), 5)
-        unit = self.plan.units.get(section.unit or "")
-        title = self.inlines.title_runs(section.title, unit.literal_refs if unit is not None else ())
-        heading = self._unit(section.unit, title,
+        heading = self._unit(section.unit, self.inlines.runs(section.title),
                              style=heading_style(level) if under is None else annex_heading_style(level),
                              context=Context(), conditions=(section.condition_label,), after=True,
                              extra=() if under is None else (self.matter.annex_outline(under + level),))
@@ -242,12 +238,9 @@ class BodyWriter:
                 for item in items:
                     yield from self._item(item, context)
             case Quote(blocks=blocks):
-                indent = self.matter_settings.quote_indent
-                yield from self.blocks(blocks, replace(context, style=QUOTE, left=context.left + indent,
-                                                       extra=context.extra + indent))
+                yield from self.blocks(blocks, self._inside(context, QUOTE, self.matter_settings.quote_indent))
             case DraftingNote(blocks=blocks, label=label):
-                inner = replace(context, style=DRAFTING_NOTE, left=context.left + NOTE_INDENT,
-                                extra=context.extra + NOTE_INDENT)
+                inner = self._inside(context, DRAFTING_NOTE, NOTE_INDENT)
                 if label:
                     yield p(text_run(label, style=DRAFTING_NOTE_LABEL), style=DRAFTING_NOTE,
                             props=[self._plain_indent(inner)])
@@ -271,6 +264,13 @@ class BodyWriter:
             case _:
                 raise InternalError(f"a {type(block).__name__} reached the DOCX writer, which does not write it "
                                     "(a bug in the DOCX writer)")
+
+    def _inside(self, context: Context, style: str, indent: int) -> Context:
+        """What is inside a quote or a drafting note that is in *context*. A list in it is numbered, and indented by
+        the plan, on its own and not as one nested in the item around the quote (§8.4), so what that item indents is
+        part of what the container adds."""
+        left = context.left + indent
+        return Context(style, left=left, extra=left)
 
     def _plain_indent(self, context: Context) -> ET.Element | None:
         """``w:ind`` for a plain paragraph in *context*, unless its style already indents so far."""
@@ -355,13 +355,13 @@ class BodyWriter:
         return el("numPr", None, unit.ilvl is not None and val("ilvl", unit.ilvl), val("numId", num_id))
 
     def _alternative(self, alt: AltNumber) -> list[ET.Element]:
-        """The number of a later alternative as text and fields (§15.8), then its tab or space."""
+        """The number of a later alternative as text and fields (§T8), then its tab or space."""
         separator = el("r", None, el("tab")) if alt.suff == "tab" else text_run(" ")
         return [*self.inlines.segments(alt.segments), separator]
 
     def _conditions(self, labels: Sequence[str | None], content: Sequence[ET.Element], *,
                     after: bool = False) -> list[ET.Element]:
-        """The condition labels (§15.8) as ``ConditionLabel`` runs, each one apart from the text by a space
+        """The condition labels (§T8) as ``ConditionLabel`` runs, each one apart from the text by a space
         (none after an empty paragraph's labels)."""
         runs: list[ET.Element] = []
         for label in filter(None, labels):

@@ -175,20 +175,15 @@ Ref: {{ref: deep}} {{ref: two}} {{ref: deeper}}
 
 Ref {{ref: deep}} {{ref: too}}
 """,
-    "cycles": FRONT + """
+    # a heading is plain text (§4.1): a directive in one is a marker, which a reference to its text returns too
+    "directives in headings": FRONT + """
 # A {{ref: b}} {#a}
 
-# B {{ref: a}} {#b}
-
-# C {{ref: c}} {#c}
-
-# D {{ref: e}} {#d}
-
-# E plain {#e}
+# B *plain* {#b}
 
 - item in {{ref: it}} {#it}
 
-See {{ref: a}} {{ref: b}} {{ref: c}} {{ref: d}} {{ref: it}}.
+See {{ref: a}} {{ref: b}} {{ref: it}}.
 """,
     "alternatives": ALTERNATIVES + """
 # Intro {#intro}
@@ -258,17 +253,6 @@ Para next. {#pn}
 
 Ref {{ref: d}} {{ref: s1}} {{ref: s2}} {{ref: sa}} {{ref: q}} {{ref: e1}} {{ref: e3}} {{ref: ci}} {{ref: cc}}
 {{ref: ac1}} {{ref: ac2}} {{ref: cm}} {{ref: cmc}} {{ref: pc}} {{ref: pn}} {{ref: last}} {{ref: l1}}
-""",
-    "nested titles": FRONT + """
-# A {{ref: i}} {#a}
-
-- x {#i}
-
-# B {{ref: a}} {#b}
-
-# C {{ref: b}} and {{ref: a}} {#c}
-
-Refs {{ref: a}} {{ref: b}} {{ref: c}} {{ref: i}}
 """,
     "qualified": FRONT + """
 # Alpha {#alpha}
@@ -380,12 +364,12 @@ STRESS["deep"] = FRONT + "# A {#a}\n\n" + "".join(
 #: The stress documents that are shown under some variants only (each costs LibreOffice time): the continental style, where
 #: the items ride the heading list, the default, and the default with numbered paragraphs.
 FEW_VARIANTS: dict[str, tuple[str, ...]] = {
-    **{name: ("continental", "default", "paragraphs") for name in ("alternatives in threes", "nested titles", "qualified")},
+    **{name: ("continental", "default", "paragraphs") for name in ("alternatives in threes", "qualified")},
     "paths": ("continental", "default"), "ordered paths": ("default",), "deep": ("continental", "default", "outline")}
 
 #: The variants that show some stress documents only.
 ONLY_DOCS: dict[str, tuple[str, ...]] = {
-    "five levels": ("qualified",), "shared level": ("qualified", "nested"), "path items": ("paths", "lists", "deep"),
+    "five levels": ("qualified",), "paragraph dash": ("qualified", "nested"), "path items": ("paths", "lists", "deep"),
     "ordered parent": ("ordered paths", "lists"), "section-short": ("nested", "qualified"),
     "cl-guess": ("nested", "qualified")}
 
@@ -408,8 +392,6 @@ WORDS: dict[str, dict] = {
         {"counter": "decimal", "label": "Čl. {n}", "ref": "{n}"}, {"counter": "decimal", "label": "{path}", "ref": ".{n}"}],
         "references.format": "čl. {designation}", "docx.reference_text_switch": "guess"}},
     "paragraphs": {"overrides": {"paragraphs.numbered": True}},
-    # the items and the paragraphs of a section share the heading list's level: the numbers are restarted where the
-    # resolver counts them apart
     # six levels of enumeration with no section in them but the first: a chain of four lists nested in a clause rides all
     # four reserved levels of the heading list
     "five levels": {"style": "continental", "overrides": {"enumeration.levels": [
@@ -419,8 +401,8 @@ WORDS: dict[str, dict] = {
         {"counter": "upper-alpha", "label": "({n})", "ref": "({n})"},
         {"counter": "decimal", "label": "[{n}]", "ref": "[{n}]"},
         {"counter": "lower-alpha", "label": "{n}.", "ref": "{n}"}]}},
-    "shared level": {"style": "continental", "overrides": {"paragraphs.numbered": True, "paragraphs.format": {
-        "counter": "decimal", "label": "{section}.{n}", "ref": ".{n}"}}},
+    "paragraph dash": {"overrides": {"paragraphs.numbered": True, "paragraphs.format": {
+        "counter": "decimal", "label": "{section}-{n}", "ref": "-{n}"}}},
     "path items": PATH_ITEMS,
     "ordered parent": ORDERED_PARENT,
 }
@@ -678,8 +660,8 @@ def check(case: Case) -> None:
             # updates to what the renderer wrote
             assert number == "" and text.startswith(label), (node.unit, "LibreOffice", number, text, "renderer", label)
             assert text.startswith(mine.label), (node.unit, "LibreOffice", text, "plan", mine.label)
-        elif mine.count is None:  # a bullet: LibreOffice draws its own symbol
-            assert number != "", node.unit
+        elif mine.count is None:  # a bullet, which LibreOffice leaves out of its text
+            assert number == "" and not label, (node.unit, number, label)
         else:
             assert number == mine.label, (node.unit, "LibreOffice", number, "plan", mine.label)
             if mine.label != label:
@@ -727,9 +709,10 @@ def test_the_round_trip_reaches_numbers_references_and_every_gap() -> None:
             hidden += sum(isinstance(s, FieldSeg) and s.bookmark.startswith("_Ld")
                           for r in case.plan.refs.values() for s in r.segments)
     assert numbered > 200 and references > 100 and suppressing > 0 and hidden > 0
-    assert {"render-docx-letter-overflow", "render-docx-section-label", "render-docx-shared-counter"} <= seen_rules
-    assert "render-docx-number-mismatch" not in seen_rules
-    assert {"alternative", "reserved-level", "resync", "restart-alternative", "restart-section"} <= seen_causes
+    assert {"render-docx-letter-overflow", "render-docx-section-label", "render-docx-static-restart"} <= seen_rules
+    assert not {"render-docx-number-mismatch", "render-docx-shared-counter"} & seen_rules
+    assert {"alternative", "reserved-level", "restart-alternative", "restart-section", "restart-sibling",
+            "written"} <= seen_causes
 
 
 def test_the_cached_results_are_wrong_in_the_file_and_libreoffice_does_not_read_them() -> None:
@@ -845,9 +828,9 @@ CLAUSE_EDITS = [
     ("nested of two", "NEW nested", "  - nested of two {#n2}", "  - NEW nested"),
 ]
 
-#: A heading section whose sub-headings follow numbered clauses: Word's counter of the level is shared with the clauses,
-#: so the first sub-heading is restarted at the number the renderer gives it (a fixed value).
-RESYNCED = FRONT + """
+#: A section with both clauses and sub-headings: the sub-headings have the numbers of the section's level (1.1, 1.2), so
+#: the clauses are numbered at the next level of the enumeration (§13.2) and share no counter with them.
+BOTH = FRONT + """
 # Alpha {#alpha}
 
 - clause one {#c1}
@@ -902,79 +885,49 @@ def test_the_clause_inserted_under_the_continental_style_takes_the_next_number_o
     assert [line for line in said if line.startswith("(1) Refs:")] == ["(1) Refs: 1.1 1.1(a) 1.3 1.3(b) 1.3(b)(i)"]
 
 
-# -- A sub-heading Word restarts at a fixed number: the limit of what an edit keeps live -------------------------------
+# -- Clauses and sub-headings in one section, paragraphs and items in one section: no shared counter ------------------
+
+
+def _both_edits() -> dict[str, tuple[list[tuple[str, str | None]], str]]:
+    """Edit to (what LibreOffice does, the source of the same document)."""
+    return {
+        "original": ([], BOTH),
+        "clause deleted": ([("spare clause", None)], BOTH.replace("- spare clause\n", "")),
+        "clause inserted": ([("spare clause", "NEW clause")], applied(BOTH, [("- spare clause", "- NEW clause")])),
+        "heading deleted": ([("Beta", None)], BOTH.replace("## Beta {#beta}\n\n", "")),
+        "heading inserted": ([("Beta", "NEWH")], applied(BOTH, [("## Beta", "## NEWH\n")])),
+    }
 
 
 @functools.cache
-def resynced() -> dict[str, str]:
+def both() -> dict[str, str]:
     require_libreoffice()
-    data = render(RESYNCED, format="docx", style="continental").binary
-    jobs = {"original": (data, []), "clause deleted": (data, [("spare clause", None)]),
-            "clause inserted": (data, [("spare clause", "NEW clause")]),
-            "heading deleted": (data, [("Beta", None)]), "heading inserted": (data, [("Beta", "NEWH")])}
-    return libreoffice_edit(jobs)  # type: ignore[arg-type]
+    data = render(BOTH, format="docx", style="continental").binary
+    return libreoffice_edit({name: (data, edits) for name, (edits, _) in _both_edits().items()})  # type: ignore[arg-type]
 
 
-def test_a_sub_heading_after_clauses_is_restarted_by_a_fixed_value_and_the_plan_says_so() -> None:
-    result = render(RESYNCED, format="docx", style="continental")
-    plan, diagnostics = plan_docx(result.tree)
-    assert plan.units["s2"].cause == ("resync",)
-    [found] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert found.level == "warning"
-    assert lines_of(resynced()["original"]) == lines_of(render(RESYNCED, format="text", style="continental").output)
+@pytest.mark.parametrize("edit", ["original", "clause deleted", "clause inserted", "heading deleted", "heading inserted"])
+def test_clauses_and_the_sub_headings_of_their_section_follow_every_edit(edit: str) -> None:
+    """Neither is restarted at a fixed number, so an item or a heading added or deleted moves what follows it alone."""
+    result = render(BOTH, format="docx", style="continental")
+    assert not [d for d in result.diagnostics if d.rule.startswith("render-docx")]
+    said, expected = lines_of(both()[edit]), lines_of(render(_both_edits()[edit][1], format="text", style="continental").output)
+    if edit == "heading deleted":  # the reference to the deleted heading is broken, in the editor's words and in ours
+        assert "1.1 Gamma" in said and len(said) == len(expected)
+        said, expected = said[:-1], expected[:-1]
+    assert said == expected
 
 
-def test_a_clause_inserted_or_deleted_before_the_restarted_sub_heading_leaves_it_and_what_follows_right() -> None:
-    sources = {"clause deleted": RESYNCED.replace("- spare clause\n", ""),
-               "clause inserted": applied(RESYNCED, [("- spare clause", "- NEW clause")])}
-    for name, source in sources.items():
-        assert lines_of(resynced()[name]) == lines_of(render(source, format="text", style="continental").output), name
+PARAGRAPHS_AND_ITEMS = FRONT + "# A\n\nOne.\n\n- x\n- y\n\nTwo.\n"
 
 
-def test_a_sub_heading_inserted_before_the_restarted_one_takes_its_num_and_everything_follows() -> None:
-    source = applied(RESYNCED, [("## Beta", "## NEWH\n")])
-    assert lines_of(resynced()["heading inserted"]) == lines_of(
-        render(source, format="text", style="continental").output)
-
-
-def test_deleting_the_restarted_sub_heading_is_the_documented_limit() -> None:
-    """The heading that holds the fixed value is gone: the headings after it go on from the counter the clauses of the
-    section used, so Gamma reads 1.4 where the renderer's document says 1.1 (the plan's warning says so). The
-    clauses before it are right and the broken reference to the deleted heading is Word's."""
-    _, diagnostics = plan_docx(render(RESYNCED, format="docx", style="continental").tree)
-    [found] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert "if it is deleted in Word the headings after it read higher" in found.message
-    said = lines_of(resynced()["heading deleted"])
-    assert [line for line in said if "clause" in line and not line.startswith("(")] == [
-        "1.1 clause one", "1.2 spare clause", "1.3 clause two"]
-    assert "1.4 Gamma" in said and "1.1 Gamma" in lines_of(render(
-        RESYNCED.replace("## Beta {#beta}\n\n", ""), format="text", style="continental").output)
-
-
-@functools.cache
-def shared_level() -> dict[str, str]:
+def test_numbered_paragraphs_around_a_list_follow_a_paragraph_and_an_item_inserted_before_them() -> None:
     require_libreoffice()
-    levels = {"paragraphs.numbered": True, "paragraphs.format": {"counter": "decimal", "label": "{section}.{n}",
-                                                                 "ref": ".{n}"}}
-    data = render(PARAGRAPHS_AND_CLAUSES, format="docx", style="continental", overrides=levels).binary
-    return libreoffice_edit({"original": (data, []), "inserted": (data, [("One.", "NEWP")])})  # type: ignore[arg-type]
-
-
-PARAGRAPHS_AND_CLAUSES = FRONT + "# A\n\nOne.\n\n- x\n- y\n\nTwo.\n"
-
-
-def test_a_paragraph_restarted_after_clauses_does_not_follow_a_paragraph_inserted_before_it() -> None:
-    levels = {"paragraphs.numbered": True, "paragraphs.format": {"counter": "decimal", "label": "{section}.{n}",
-                                                                 "ref": ".{n}"}}
-    assert lines_of(shared_level()["original"]) == lines_of(render(
-        PARAGRAPHS_AND_CLAUSES, format="text", style="continental", overrides=levels).output)
-    plan, diagnostics = plan_docx(render(PARAGRAPHS_AND_CLAUSES, format="docx", style="continental",
-                                         overrides=levels).tree)
-    [found] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert "inserted or deleted before it in Word does not move it" in found.message
-    # the renderer would number the new paragraph 1.1, One 1.2 and Two 1.3; Two holds its fixed value
-    said = lines_of(shared_level()["inserted"])
-    assert [line for line in said if line.endswith(("NEWP", "One.", "Two."))] == ["1.1 NEWP", "1.2 One.", "1.2 Two."]
+    data = render(PARAGRAPHS_AND_ITEMS, format="docx", **WORDS["paragraphs"]).binary
+    said = libreoffice_edit({"inserted": (data, [("One.", "NEWP"), ("y", "NEW item")])})["inserted"]  # type: ignore[arg-type]
+    source = applied(PARAGRAPHS_AND_ITEMS, [("One.", "NEWP\n"), ("- y", "- NEW item")])
+    assert lines_of(said) == lines_of(render(source, format="text", **WORDS["paragraphs"]).output)
+    assert {"1.1 NEWP", "1.2 One.", "(b) NEW item", "1.3 Two."} <= set(lines_of(said))
 
 
 # -- The contents: the headings with the numbers Word draws, and none of the units on the heading list ------------------
@@ -1026,7 +979,8 @@ def test_the_contents_list_the_headings_as_the_plan_does_and_none_of_the_items_o
     assert len(plan.toc) == 7
     assert [e.number for e in plan.toc] == ["1.", "1.1", "2.", "2.1", "2.", "2.1", "3."]  # the alternative's is shared
     assert not any(word in line for line in entries for word in ("item", "nested"))
-    assert "1.1 item one" in body and "a) nested" in body  # the items are in the body: on the heading list, not in it
+    # the items are in the body: the one under Beta, which has no sub-headings, is on the heading list, and not in it
+    assert "a) item one" in body and "i) nested" in body and "1.1.1 beta item" in body
 
 
 # -- Labels that show the path: live on the reserved levels, detached where they cannot be ---------------------------------
@@ -1136,7 +1090,7 @@ def test_items_nested_past_nine_levels_are_numbered_by_the_list_they_go_on_in_an
     said = lines_of(deep_lists())
     assert [line for line in said if line.endswith(("NEW eight", "level 8", "NEW nine", "level 9", "NEW ten",
                                                     "level 10", "level 11"))] == [
-        "(A) NEW eight", "(B) level 8", "(a) NEW nine", "(b) level 9", "(i) NEW ten", "(ii) level 10", "(A) level 11"]
+        "(1) NEW eight", "(2) level 8", "(I) NEW nine", "(II) level 9", "(a) NEW ten", "(b) level 10", "(i) level 11"]
 
 
 # -- A skipped heading level: the one part of a reference that is text ----------------------------------------------------

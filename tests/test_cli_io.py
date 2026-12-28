@@ -16,7 +16,7 @@ from legaldown_render import DocumentError, StyleError, load_style, render, rend
 from legaldown_render.cli import main
 from legaldown_render.writers import file_extension, format_for_path
 
-CZECH = "---\nlegaldown: '0.2'\ntitle: Smlouva o dílo\nlanguage: cs\n---\n\n# Příloha\n\nŽluťoučký kůň úpěl ďábelské ódy – “citát” → konec, ōsaka.\n"
+CZECH = "---\nlegaldown: '0.3'\ntitle: Smlouva o dílo\nlanguage: cs\n---\n\n# Příloha\n\nŽluťoučký kůň úpěl ďábelské ódy – “citát” → konec, ōsaka.\n"
 
 
 def _narrow(args: list[str], stdin: bytes | None = None):  # type: ignore[no-untyped-def]

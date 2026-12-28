@@ -561,7 +561,7 @@ FREE_TEXT = ["name", "references.format", "references.scoped", "placeholders.bla
              "paragraphs.format.ref", *(f"labels.{name}" for name in (
                  "drafting_note", "condition", "condition_true", "condition_false", "condition_is", "condition_is_not",
                  "identification_number", "date_of_birth", "address", "represented_by",
-                 "effective_date", "version", "attachments", "contents", "colon", "attachment_file", "signatures",
+                 "effective_date", "version", "attachments", "contents", "colon", "signatures",
                  "signature_date", "signature_place", "signature_name", "signature_title"))]
 
 
@@ -600,8 +600,7 @@ def test_the_free_text_table_covers_every_text_setting() -> None:
 
 
 #: The field a setting must contain (docs/style-templates.md), so that a text of the right length is otherwise valid.
-REQUIRED_FIELD = {"labels.condition": "{condition}", "labels.attachment_file": "{file}",
-                  "labels.condition_true": "{question}", "labels.condition_false": "{question}",
+REQUIRED_FIELD = {"labels.condition": "{condition}", "labels.condition_true": "{question}", "labels.condition_false": "{question}",
                   "labels.condition_is": "{question}{answer}", "labels.condition_is_not": "{question}{answer}",
                   "references.format": "{designation}", "references.scoped": "{scope}{reference}",
                   "numbering.levels.0.ref": "{n}",

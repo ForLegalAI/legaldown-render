@@ -1,4 +1,4 @@
-"""Bookmark names for the DOCX plan (docs/decisions/0008, §6.3).
+"""Bookmark names for the DOCX plan (docs/decisions/0008, §13.3).
 
 Word reaches a paragraph by a bookmark: a ``REF`` field, an internal link and a table of contents entry all name one.
 The planner gives every anchor of the tree a bookmark name; the writer allocates the ids (``writers/docx/ooxml.py``

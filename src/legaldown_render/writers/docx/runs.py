@@ -33,6 +33,7 @@ from ...tree import (
     Text,
     Value,
     has_visible_content,
+    image_text,
     plain_text,
 )
 from ...urls import displayed_url, is_link_target
@@ -105,9 +106,6 @@ class InlineWriter:
         self.placed = placed
         self.attachment_titles = attachment_titles
         self.link_color = link_color
-        #: Targets of the cross-references that are written as their text (the plan's ``literal_refs``), while
-        #: a heading's title is written.
-        self._literal: frozenset[str] = frozenset()
 
     def _is_placed(self, name: str) -> bool:
         return self.placed is None or name.lower() in self.placed
@@ -149,15 +147,6 @@ class InlineWriter:
             content += self._inline(inline, fmt, in_link)
         return content
 
-    def title_runs(self, inlines: Iterable[Inline], literal: Collection[str] = ()) -> list[ET.Element]:
-        """The runs of a heading's title, in which a cross-reference to any of the units *literal* is its text
-        and no field (the plan says its field would lead back into the title)."""
-        self._literal = frozenset(literal)
-        try:
-            return self.runs(inlines)
-        finally:
-            self._literal = frozenset()
-
     def _inline(self, inline: Inline, fmt: Format, in_link: bool) -> list[ET.Element]:
         match inline:
             case Text(text=text):
@@ -174,12 +163,12 @@ class InlineWriter:
                 return [text_run(text, props=fmt.styled(INLINE_CODE).props)]
             case Link():
                 return self._link(inline, fmt, in_link)
-            case Image(children=children):
-                # Alt text at conformance Level 2: no file is read (§2.3, §17.6).
-                alt = plain_text(children)
-                return [text_run(alt, props=fmt.props)] if alt else []
+            case Image():
+                # No file is read (§2.3): the alt text stands in, or a marker (§8.7).
+                return self.runs((Text(plain_text(image_text(inline))),) if has_visible_content(inline.children)
+                                 else image_text(inline), fmt)
             case CrossRef(text=text, target=target, target_unit=unit):
-                reference = self.plan.refs.get(unit) if unit is not None and unit not in self._literal else None
+                reference = self.plan.refs.get(unit) if unit is not None else None
                 if reference is None:
                     run = text_run(text, props=fmt.props)
                     # A reference to a unit with nothing to number it by is its attachment's title: a link.
@@ -220,27 +209,22 @@ class InlineWriter:
         return replace(fmt, style=HYPERLINK, link_color=self.link_color)
 
     def _link_runs(self, link: Link, fmt: Format) -> list[ET.Element]:
-        """What a link shows (§8.7): its text, or its address when it has none, as HTML does. An image with no
-        alt text writes no run, so it shows the address too: a hyperlink is never empty."""
+        """What a link shows (§8.7): its text, or its address when it has none, as HTML does: a hyperlink is never
+        empty."""
         shown = link.children if has_visible_content(link.children) else ()
         runs = self.runs(shown, fmt, in_link=True)
         return runs or self.runs((Text(displayed_url(link.href)),), fmt, in_link=True)
 
     def _link(self, link: Link, fmt: Format, in_link: bool) -> list[ET.Element]:
-        """A link: external through a relationship, or to a bookmark for ``#anchor`` of this document. A link that
+        """A link, external through a relationship. A link that
         cannot be made one here shows what HTML shows: its text (address when it has none) when the URL is a link
         at all (§8.7), else its children alone."""
         if in_link:
             return self._link_runs(link, fmt)
         tooltip = plain_text(link.title)[:_TOOLTIP] or None
-        if link.href.startswith("#"):
-            name = self._internal(link.href[1:])
-            if name is not None:
-                return [hyperlink_internal(name, *self._link_runs(link, self._linked(fmt)), tooltip=tooltip)]
-        else:
-            identifier = self.relationships.add_external(link.href)
-            if identifier is not None:
-                return [hyperlink_external(identifier, *self._link_runs(link, self._linked(fmt)), tooltip=tooltip)]
+        identifier = self.relationships.add_external(link.href)
+        if identifier is not None:
+            return [hyperlink_external(identifier, *self._link_runs(link, self._linked(fmt)), tooltip=tooltip)]
         if is_link_target(link.href):
             return self._link_runs(link, fmt)
         return self.runs(link.children, fmt)
@@ -248,7 +232,7 @@ class InlineWriter:
     def _value(self, value: Value, fmt: Format, in_link: bool) -> list[ET.Element]:
         """A field value as text. An ``attach`` value leads to its attachment: a ``REF`` field when the
         text is the attachment's title (so Word keeps it equal to the title), else a link with the
-        text it shows (``label=``)."""
+        text it shows (its number, or ``label=``)."""
         text = [text_run(value.text, props=fmt.props)]
         href = value.href
         if not href or in_link:

@@ -1,6 +1,7 @@
 """Numbering and labels (§13.1–§13.3): counter formats, filling a label
-template, and the preamble, where an empty ``{section}`` drops its field and
-its dot so that a preamble list item reads "1", not ".1"."""
+template (an empty ``{section}`` drops its field and its dot, so that a count
+without a section number reads "1", not ".1"), and the preamble, whose lists
+take no section-qualified numbers."""
 from __future__ import annotations
 
 import pytest
@@ -20,9 +21,9 @@ def test_counters(value: int, counter: str, expected: str) -> None:
 
 def test_fill_and_extend() -> None:
     assert fill("{section}.{n} {other}", n="2", section="5") == "5.2 {other}"
-    assert extend("", ".1", textual=False) == "1"
-    assert extend("2.1", "(b)", textual=False) == "2.1(b)"
-    assert extend("Termination", "(a)", textual=True) == "Termination (a)"
+    assert extend("", ".1", spaced=False) == "1"
+    assert extend("2.1", "(b)", spaced=False) == "2.1(b)"
+    assert extend("Termination", "(a)", spaced=True) == "Termination (a)"
 
 
 def test_fill_drops_an_empty_section_with_one_following_dot() -> None:
@@ -43,24 +44,24 @@ def test_fill_without_a_section_value_keeps_the_dot() -> None:
     assert fill("{section}.{n}", n="1") == ".1"
 
 
-# -- Preamble list items agree with their designation ----------------------------
+# -- Preamble list items ----------------------------------------------------------
 
 PREAMBLE_AND_SECTION = (
     "\nPreamble.\n\n- first pre\n- second pre\n\n# A {#a}\n\n- in a\n"
 )
 
 
-def test_a_preamble_list_is_numbered_without_a_leading_dot_in_text() -> None:
+def test_a_preamble_list_takes_no_section_number_in_text() -> None:
     output = text(PREAMBLE_AND_SECTION, style="continental")
-    assert "1 first pre" in output
-    assert "2 second pre" in output
+    assert "a) first pre" in output
+    assert "b) second pre" in output
     assert not any(line.startswith(".") for line in output.splitlines())
 
 
-def test_a_preamble_list_is_numbered_without_a_leading_dot_in_html() -> None:
+def test_a_preamble_list_takes_no_section_number_in_html() -> None:
     output = html(PREAMBLE_AND_SECTION, style="continental")
-    assert '<span class="ld-label">1</span><div class="ld-item"><p class="ld-p">first pre</p>' in output
-    assert '<span class="ld-label">2</span><div class="ld-item"><p class="ld-p">second pre</p>' in output
+    assert '<span class="ld-label">a)</span><div class="ld-item"><p class="ld-p">first pre</p>' in output
+    assert '<span class="ld-label">b)</span><div class="ld-item"><p class="ld-p">second pre</p>' in output
     assert 'class="ld-label">.1<' not in output
 
 
@@ -69,3 +70,28 @@ def test_a_list_in_a_section_keeps_its_section_prefix() -> None:
     assert "1.1 in a" in output
     html_output = html(PREAMBLE_AND_SECTION, style="continental")
     assert '<span class="ld-label">1.1</span><div class="ld-item"><p class="ld-p">in a</p>' in html_output
+
+
+def test_a_count_without_a_section_number_stands_alone() -> None:
+    # §13.2: under the none scheme there is no number to put before the count.
+    output = text("# A {#a}\n\n- in a {#i}\n- b\n\nSee {{ref: i}}.\n", style="continental",
+                  overrides={"numbering.scheme": "none"})
+    assert "1 in a" in output and "See A 1." in output
+
+
+def test_section_qualified_items_count_through_the_whole_section() -> None:
+    output = text("# A\n\n- one\n  - deep\n\nText.\n\n- two\n\n# B\n\n- own\n\n## C\n\n- sub\n", style="continental")
+    for label in ("1.1 one", "a) deep", "1.2 two", "a) own", "2.1.1 sub"):  # 2.1 is a subsection's number
+        assert label in output
+
+
+def test_a_list_goes_on_after_the_level_of_its_heading_under_the_mixed_scheme() -> None:
+    output = text("# A\n\n- one\n\n## B\n\n- two\n  - deep\n", overrides={"numbering.scheme": "mixed"})
+    for label in ("(a) one", "(i) two", "(A) deep"):
+        assert label in output
+
+
+@pytest.mark.parametrize(("depth", "label"), list(enumerate(["(a)", "(i)", "(A)", "(1)", "(I)", "(a)"])))
+def test_the_default_enumeration_by_level(depth: int, label: str) -> None:
+    source = "# A\n\n" + "".join("  " * level + f"- level {level}\n" for level in range(6))
+    assert f"{label} level {depth}" in text(source)

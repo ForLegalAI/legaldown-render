@@ -12,9 +12,14 @@ numbering:
 
 enumeration:
   levels:
+    # The section's number: 5.1, 5.2, ... In a section with subsections, whose
+    # numbers those are, a list begins with a) instead.
     - { counter: decimal, label: "{section}.{n}", ref: ".{n}" }
     - { counter: lower-alpha, label: "{n})", ref: "({n})" }
     - { counter: lower-roman, label: "{n})", ref: "({n})" }
+    - { counter: upper-alpha, label: "{n})", ref: "({n})" }
+    - { counter: decimal, label: "{n})", ref: "({n})" }
+    - { counter: upper-roman, label: "{n})", ref: "({n})" }
 
 paragraphs:
   numbered: true

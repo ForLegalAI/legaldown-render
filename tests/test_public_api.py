@@ -20,16 +20,16 @@ PUBLIC_MODULES = ("legaldown_render", "legaldown_render.tree", "legaldown_render
 #: rename or a removal, follow docs/render-tree.md.
 FIELDS = {
     "RenderTree": ('title', 'subtitle', 'language', 'preamble', 'sections', 'is_template', 'locale', 'header', 'sides', 'attachments', 'attachments_label', 'signatures', 'signature_labels', 'contents', 'contents_label', 'attachments_anchor', 'colon', 'formats', 'version', 'effective_date'),
-    "NumberingFormats": ('scheme', 'headings', 'enumerated', 'renumber', 'paragraphs', 'reference'),
+    "NumberingFormats": ('scheme', 'headings', 'enumerated', 'qualified', 'renumber', 'paragraphs', 'reference'),
     "LevelFormat": ('counter', 'label', 'ref'),
     "ContentsEntry": ('level', 'label', 'title', 'anchor', 'condition_label', 'unit'),
     "SideInfo": ('label', 'parties'),
     "PartyInfo": ('name', 'details'),
-    "AttachmentPart": ('id', 'title', 'file', 'anchor', 'condition_label', 'preamble', 'sections', 'start'),
+    "AttachmentPart": ('id', 'title', 'file', 'anchor', 'condition_label', 'preamble', 'sections'),
     "SignatureParty": ('side', 'name', 'signatories'),
     "Section": ('level', 'title', 'identifier', 'condition', 'blocks', 'label', 'designation', 'anchor', 'condition_label', 'unit', 'number', 'parent_unit', 'shares_number_with', 'line'),
-    "Paragraph": ('inlines', 'anchor_id', 'condition', 'top_level', 'label', 'anchor', 'condition_label', 'unit', 'number', 'parent_unit', 'shares_number_with', 'line'),
-    "List": ('ordered', 'items', 'enumerated', 'family', 'depth', 'format'),
+    "Paragraph": ('inlines', 'anchor_id', 'condition', 'top_level', 'label', 'anchor', 'condition_label', 'unit', 'number', 'parent_unit', 'shares_number_with', 'format', 'line'),
+    "List": ('ordered', 'items', 'enumerated', 'family', 'depth', 'level', 'format', 'quoted'),
     "ListItem": ('blocks', 'anchor_id', 'condition', 'label', 'anchor', 'condition_label', 'unit', 'number', 'parent_unit', 'shares_number_with', 'line'),
     "Quote": ('blocks', 'line'),
     "DraftingNote": ('blocks', 'label', 'line'),
@@ -60,6 +60,12 @@ def test_every_public_name_exists(module: str) -> None:
     missing = [name for name in loaded.__all__ if not hasattr(loaded, name)]
     assert not missing
     assert len(set(loaded.__all__)) == len(loaded.__all__)
+
+
+def test_the_specification_is_the_one_the_validator_implements() -> None:
+    import legaldown
+
+    assert legaldown_render.SPEC_VERSION == legaldown.SPEC_VERSION
 
 
 def test_render_tree_is_public_at_the_top_level() -> None:
@@ -142,6 +148,7 @@ class _HostWriter:
         for attachment in tree.attachments:
             self._anchor(attachment.anchor)
             lines.append(public_tree.plain_text(attachment.title))
+            lines += [self.block(block) for block in attachment.preamble]
         self._anchor(tree.attachments_anchor)
         return "\n".join(lines)
 

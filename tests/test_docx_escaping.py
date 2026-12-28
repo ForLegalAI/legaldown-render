@@ -32,7 +32,7 @@ def soup(rnd: random.Random, length: int) -> str:
 
 
 def document(rnd: random.Random) -> str:
-    front = yaml.safe_dump({"legaldown": "0.2", "title": soup(rnd, 25), "subtitle": soup(rnd, 25),
+    front = yaml.safe_dump({"legaldown": "0.3", "title": soup(rnd, 25), "subtitle": soup(rnd, 25),
                             "version": soup(rnd, 8), "effective_date": soup(rnd, 8)}, allow_unicode=True)
     return (f"---\n{front}---\n\n{soup(rnd, 40)}\n\n# {soup(rnd, 20)}\n\n{soup(rnd, 80)}\n\n## {soup(rnd, 15)}\n\n"
             f"- {soup(rnd, 30)}\n  - {soup(rnd, 30)}\n\n> {soup(rnd, 30)}\n\n```\n{soup(rnd, 50)}\n```\n\n"
@@ -72,14 +72,14 @@ def test_every_part_is_well_formed_for_any_text(seed: int) -> None:
                                      "<script>alert(1)</script>", "&#x0;&#1;", "\x85 "])
 def test_a_hostile_string_in_each_place_is_harmless(hostile: str) -> None:
     quoted = yaml.safe_dump(hostile, allow_unicode=True).rstrip("\n").removesuffix("\n...").rstrip("\n")
-    source = (f"---\nlegaldown: '0.2'\ntitle: {quoted}\nsubtitle: {quoted}\n---\n\n# {hostile}\n\n{hostile} "
+    source = (f"---\nlegaldown: '0.3'\ntitle: {quoted}\nsubtitle: {quoted}\n---\n\n# {hostile}\n\n{hostile} "
               f"[{hostile}](<https://example.com/{hostile}>)\n\n```\n{hostile}\n```\n\n| {hostile} |\n|---|\n| {hostile} |\n")
     overrides = {key: hostile + "{page}" for key in FREE_TEXT_SETTINGS}
     assert_well_formed(render(source, format="docx", overrides=overrides).binary or b"")
 
 
 def test_nothing_from_the_document_is_left_as_a_control_character() -> None:
-    source = "---\nlegaldown: '0.2'\ntitle: 'a\\x01b'\n---\n\n# H\x01\x08\x0b\x0c\x1f\x7f\x85x\n\nbody\x01\n"
+    source = "---\nlegaldown: '0.3'\ntitle: 'a\\x01b'\n---\n\n# H\x01\x08\x0b\x0c\x1f\x7f\x85x\n\nbody\x01\n"
     contents = parts(render(source, format="docx").binary or b"")
     for name, content in contents.items():
         text = content.decode("utf-8")

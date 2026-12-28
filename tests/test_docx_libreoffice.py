@@ -19,7 +19,7 @@ from legaldown_render.resolve.docx_plan import plan_docx
 pytestmark = pytest.mark.libreoffice
 
 ROUND_TRIP = """---
-legaldown: '0.2'
+legaldown: '0.3'
 title: Round Trip
 subtitle: Sub
 language: cs
@@ -56,7 +56,7 @@ LONG = "---\ntitle: Long\n---\n\n" + "".join(f"# Heading {n}\n\nParagraph {n} " 
 #: A few lines and three attachments, each of which starts a page (``attachments.separator: page-break``, the default):
 #: how many pages it has is the layout's business, but never fewer than the breaks make, and in the order of the document.
 PAGED = """---
-legaldown: '0.2'
+legaldown: '0.3'
 title: Paged
 attachments:
   - {id: alpha, title: Alpha Schedule}
@@ -69,7 +69,7 @@ attachments:
 See {{attach: gamma}}.
 """
 
-HOSTILE = "---\nlegaldown: '0.2'\ntitle: \"a\\x01b\"\n---\n\n# H\x01\x08\x0b\x0c\x1f\x7f\x85x\n\nbody\x01 <&> ]]>\n"
+HOSTILE = "---\nlegaldown: '0.3'\ntitle: \"a\\x01b\"\n---\n\n# H\x01\x08\x0b\x0c\x1f\x7f\x85x\n\nbody\x01 <&> ]]>\n"
 
 
 def docx(source: str, **settings: object) -> bytes:
@@ -116,7 +116,7 @@ def shown() -> dict[str, Exported]:
 def test_the_words_come_back_in_order(shown: dict[str, Exported]) -> None:
     # the numbers are drawn by LibreOffice from the numbering definitions (test_docx_roundtrip.py compares them)
     assert shown["round_trip"].lines == [
-        "Round Trip", "Sub", "Datum účinnosti", "4. března 2026", "Preamble ž€.", "1. First", "Body with emphasis, strong and code.", "Second line.",
+        "Round Trip", "Sub", "Preamble ž€.", "1. First", "Body with emphasis, strong and code.", "Second line.",
         "1.1 Second", "(a) item one", "(b) item two", "A quote", "code line 1", "  code line 2", "H1", "H2",
         "a", "b", ""]
 

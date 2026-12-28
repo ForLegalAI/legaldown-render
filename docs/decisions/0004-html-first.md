@@ -61,3 +61,5 @@ The leading option is WeasyPrint. It will be decided with a spike when v0.4 star
   reads v0.10.
 - 2026-12-22: v0.10 became the release for the content of attachments ([ADR 0009](0009-attachments-through-a-reader.md)),
   so `pdf` moves to v0.11. The open question's PDF spike now reads v0.11.
+- 2026-12-28: v0.11 became the release built on legaldown-validator 0.7.0, for specification 0.3 (see the
+  [roadmap](../roadmap.md)), so `pdf` moves to v0.12. The open question's PDF spike now reads v0.12.

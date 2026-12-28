@@ -37,7 +37,7 @@ from babel.dates import format_date
 
 from ..errors import StyleError
 from . import model
-from .model import Style, css_problem, template_settings
+from .model import Style, css_problem, qualified_items, section_qualified, template_settings
 
 STYLE_FORMAT_VERSION = 1
 
@@ -526,6 +526,9 @@ def _build(data: Mapping, source: str, trusted: bool = True) -> Style:
     problems: list[str] = []
     style = _convert(data, Style, "", problems, trusted=trusted)
     problems.extend(_template_problems(style, trusted))
+    if style.enumeration.levels_used and qualified_items(style.enumeration) and style.paragraphs.numbered and section_qualified(style.paragraphs.format):
+        problems.append("paragraphs.format: paragraphs and the list items of enumeration.levels[0] must not both be "
+                        "numbered with the section's number, {section} (§13.2): their numbers would be the same")
     problems.extend(_element_problems(style, problems))
     problems.extend(_value_problems(style, trusted))
     if problems:
@@ -579,7 +582,7 @@ def _template_problems(style: Style, trusted: bool = True) -> list[str]:
     (:func:`~.model.template_settings`): an identifier-shaped field the
     setting does not accept (a typo would be shown literally), or a required
     field it leaves out (``labels.condition`` without ``{condition}`` would
-    hide the condition, which §15.8 requires to be shown). An empty template
+    hide the condition, which §T8 requires to be shown). An empty template
     is exempt from the required fields where the resolver falls back to the
     bare field for it (``labels.condition``): it already shows the condition.
     Where there is no such fallback, an empty template lacks its fields.

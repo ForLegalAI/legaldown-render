@@ -9,10 +9,10 @@ import functools
 import io
 import random
 import re
-import time
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,7 +29,6 @@ from legaldown_render.resolve.docx_plan import (
     FieldSeg,
     Literal_,
     Segment,
-    _components,
     _Planner,
     docx_style_errors,
     max_indent,
@@ -57,7 +56,7 @@ ALTERNATIVES = FRONT.replace("title: T", (
     "title: T\nquestions:\n  forum:\n    type: choice\n    choices:\n      courts: Courts\n      arb: Arbitration\n"
     "      expert: Expert"))
 #: The answers of the question of :data:`ALTERNATIVES`: any two exclude each other, so units that have the same
-#: identifier and one answer each are alternatives (§15.4), up to three ways.
+#: identifier and one answer each are alternatives (§T4), up to three ways.
 FORUMS = ("courts", "arb", "expert")
 
 #: The styles every document is planned under: the built-in ones, and the overrides that change which lists exist
@@ -239,16 +238,18 @@ def test_headings_take_the_style_num_at_their_level() -> None:
 
 
 def test_a_skipped_heading_level_is_numbered_as_the_resolver_does() -> None:
-    # heading-skip is a Core Error of the document: the plan says nothing more, and notes the cause on the unit.
+    # heading-skip is an Error of the document: the plan says nothing more, and notes the cause on the unit.
     tree, plan, diagnostics = planned("# A\n\n### B\n\n## C\n")
     assert [plan.units[s].label for s in ("s1", "s2", "s3")] == ["1.", "1.1.1", "1.2"]
     assert plan.units["s2"].cause == ("skipped-level",) and plan.units["s3"].cause == ()
     assert diagnostics == []
 
 
-def test_a_document_that_starts_below_level_one_skips_nothing() -> None:
-    _, plan, diagnostics = planned("## A\n\n## B\n")
-    assert [plan.units[s].label for s in ("s1", "s2")] == ["1.", "2."] and diagnostics == []
+def test_a_document_that_starts_below_level_one_skips_that_level() -> None:
+    _, plan, diagnostics = planned("## A\n\n## B\n")  # heading-skip is the validator's Error (§4.1)
+    assert [(plan.units[s].label, plan.units[s].cause) for s in ("s1", "s2")] == [
+        ("1.1", ("skipped-level",)), ("1.2", ("skipped-level",))]
+    assert diagnostics == []
 
 
 # -- Lists ---------------------------------------------------------------------------
@@ -295,31 +296,40 @@ def test_a_list_in_a_new_item_restarts_by_structure_and_needs_no_override() -> N
     assert shown(plan, x, y) == [(2, 1, "(i)"), (2, 1, "(i)")] and plan.units[y.unit].cause == ()
 
 
-def test_sibling_lists_in_one_item_share_the_num_so_that_the_second_continues() -> None:
+def test_a_second_list_in_one_item_starts_again_on_a_num_of_its_own() -> None:
     body = "# A\n\n- a\n  - x\n  - y\n\n  Between.\n\n  - z\n"
     tree, plan, diagnostics = planned(body)
     nested = items(tree)[1:]
-    assert [i.number for i in nested] == [1, 2, 3]  # the resolver goes on with the second list
-    assert shown(plan, *nested) == [(2, 1, "(i)"), (2, 1, "(ii)"), (2, 1, "(iii)")]
-    assert len(plan.nums) == 2 and diagnostics == []
+    assert [i.number for i in nested] == [1, 2, 1]  # every list starts at 1 (§13.2)
+    assert shown(plan, *nested) == [(2, 1, "(i)"), (2, 1, "(ii)"), (3, 1, "(i)")]
+    assert plan.units[nested[2].unit].cause == ("restart-sibling",) and plan.nums[2].start_overrides == ((1, 1),)
+    [found] = diagnostics
+    assert (found.rule, found.level, found.line) == ("render-docx-static-restart", "info", nested[2].line)
+    assert "another list in the same item" in found.message
 
 
-def test_a_sibling_list_of_another_kind_that_continues_gets_a_num_starting_at_its_number() -> None:
-    # The nested ordered list and the second nested ordered list share one counter in the resolver: the second
-    # list's first item is 3. Another kind of list in between puts them on different nums.
+def test_lists_of_two_kinds_in_one_item_each_start_at_one() -> None:
     body = "# A\n\n- a\n  1. x\n  1. y\n\n  Between.\n\n  - w\n\n  1. z\n"
     tree, plan, diagnostics = planned(body)
-    ordered = [u for u in units(tree) if isinstance(u, ListItem) and u.label and u.label.endswith(".")]
-    assert [item.number for item in ordered] == [1, 2, 3]
-    assert [plan.units[item.unit].label for item in ordered] == ["1.", "2.", "3."]
-    # Another kind of list in between: the second ordered list cannot go on from the first by structure, so its num
-    # starts at its number, 3: a fixed start that will not follow items added before it, which is a warning (the
-    # first ordered list restarts at 1, which is information only).
-    last = plan.units[ordered[-1].unit]
-    assert last.num_id != plan.units[ordered[0].unit].num_id and last.cause == ("resync",)
-    assert plan.nums[last.num_id - 1].start_overrides == ((1, 3),)
-    assert [(d.rule, d.level) for d in diagnostics] == [
-        ("render-docx-static-restart", "info"), ("render-docx-shared-counter", "warning")]
+    x, y, w, z = items(tree)[1:]
+    assert shown(plan, x, y, w, z) == [(3, 1, "1."), (3, 1, "2."), (2, 1, "(i)"), (4, 1, "1.")]
+    assert [plan.units[i.unit].cause for i in (x, w, z)] == [("restart-family",), (), ("restart-family",)]
+    assert [(d.rule, d.level) for d in diagnostics] == [("render-docx-static-restart", "info")]
+
+
+def test_a_unit_word_would_number_off_is_restarted_at_its_number_and_reported() -> None:
+    # No document without errors is known to need it, since the numbers of a section are unique (§13.2): the number the
+    # renderer shows is kept whatever the tree holds.
+    tree, _, _ = planned("# A\n\n- a\n- b\n- c\n")
+    [lst] = tree.sections[0].blocks
+    moved = replace(lst, items=(lst.items[0], *(replace(i, number=n, label=f"({c})") for i, n, c in zip(
+        lst.items[1:], (5, 6), "ef", strict=True))))
+    plan, diagnostics = plan_docx(replace(tree, sections=(replace(tree.sections[0], blocks=(moved,)),)))
+    assert [(plan.units[i.unit].label, plan.units[i.unit].cause) for i in moved.items] == [
+        ("(a)", ()), ("(e)", ("resync",)), ("(f)", ())]
+    assert plan.nums[plan.units[moved.items[1].unit].num_id - 1].start_overrides == ((0, 5),)
+    assert {(d.rule, d.level) for d in diagnostics} == {("render-docx-shared-counter", "warning")}
+    assert "restarting at a fixed number" in diagnostics[0].message
 
 
 def test_a_nested_list_of_another_kind_has_a_num_of_its_own_and_is_reported_as_information() -> None:
@@ -332,19 +342,20 @@ def test_a_nested_list_of_another_kind_has_a_num_of_its_own_and_is_reported_as_i
     assert diagnostics[0].line == tree.sections[0].blocks[0].items[0].blocks[1].items[0].line
 
 
-def test_a_list_in_a_quote_inside_an_item_is_numbered_from_the_section_with_a_num_of_its_own() -> None:
+def test_a_list_in_a_quote_is_as_written_and_counts_nothing() -> None:
+    """Quoted text is reproduced as written (§8.4): a bullet is a bullet, and the number of an ordered item is text."""
     body = "# A\n\n- a\n  - x\n\n  > - quoted\n  > - quoted two\n\n  - y\n- b\n"
-    tree, plan, diagnostics = planned(body)
+    tree, plan, _ = planned(body)
     _, x, quoted, quoted_too, y, _ = items(tree)
-    assert [quoted.parent_unit, quoted_too.parent_unit] == ["s1", "s1"]  # built on the section, not on the item
-    # a num of its own, at the level its depth gives: fresh counter, as the resolver has
-    assert shown(plan, quoted, quoted_too) == [(3, 1, "(i)"), (3, 1, "(ii)")]
-    # The list after the quote goes on from the first nested list (the resolver counts them as siblings), but
-    # Word's counter of that level was used by the quote's list: it starts again where the resolver is, by a
-    # fixed setting.
-    assert shown(plan, x, y) == [(2, 1, "(i)"), (4, 1, "(ii)")]
-    assert plan.nums[3].start_overrides == ((1, 2),) and plan.units[y.unit].cause == ("resync",)
-    assert [(d.rule, d.level) for d in diagnostics] == [("render-docx-shared-counter", "warning")]
+    assert [quoted.parent_unit, quoted_too.parent_unit] == [None, None]
+    assert shown(plan, quoted, quoted_too) == [(3, 0, ""), (3, 0, "")] and plan.abstract_nums[2].kind == "bullet"
+    assert shown(plan, x, y) == [(2, 1, "(i)"), (4, 1, "(i)")]  # two lists of the item
+    tree, plan, diagnostics = planned("# A\n\n> 7. seven\n>    1. in\n> 8. eight\n\n1. one\n")
+    seven, inner, eight, one = items(tree)
+    assert [(plan.units[i.unit].num_id, plan.units[i.unit].cause, plan.units[i.unit].alt.segments)
+            for i in (seven, inner, eight)] == [(0, ("written",), (Literal_(f"{n}."),)) for n in (7, 1, 8)]
+    assert plan.units[inner.unit].ind[0] > plan.units[seven.unit].ind[0] == plan.units[eight.unit].ind[0]
+    assert shown(plan, one) == [(2, 0, "1.")] and diagnostics == []
 
 
 def test_bullets_count_nothing_so_one_num_serves_every_bullet_list() -> None:
@@ -369,12 +380,12 @@ def test_ordered_lists_that_are_enumerated_take_the_enumeration_levels() -> None
 
 def test_an_item_in_the_preamble_is_numbered_without_a_section() -> None:
     _, plan, _ = planned("- a\n- b\n\n# A\n", style="continental")
-    assert [(plan.units[u].label, plan.units[u].num_id) for u in ("u1", "u2")] == [("1", 2), ("2", 2)]
+    assert [(plan.units[u].label, plan.units[u].num_id) for u in ("u1", "u2")] == [("a)", 2), ("b)", 2)]
 
 
-def test_items_in_a_quote_or_a_drafting_note_are_numbered_like_any_item() -> None:
+def test_items_in_a_quote_or_a_drafting_note_are_bullets() -> None:
     tree, plan, _ = planned("# A\n\n> - quoted\n\n> [!DRAFTING]\n> - noted\n")
-    assert [(n, label) for n, _, label in shown(plan, *items(tree))] == [(2, "(a)"), (3, "(a)")]
+    assert shown(plan, *items(tree)) == [(2, 0, ""), (2, 0, "")] and plan.abstract_nums[1].kind == "bullet"
 
 
 def test_a_list_deeper_than_word_has_levels_goes_on_in_the_next_abstract_num_and_restarts_by_a_fixed_setting() -> None:
@@ -406,8 +417,8 @@ def test_items_of_lists_past_level_nine_keep_their_numbers_and_the_list_at_level
     # each item has Word's counter of its own level and the resolver's label
     assert [(plan.units[i.unit].ilvl, plan.units[i.unit].count) for i in (*nine, *ten)] == [
         (0, 1), (0, 2), (0, 3), (1, 1), (1, 2)]
-    assert [plan.units[i.unit].label for i in (*nine, *ten)] == ["(a)", "(b)", "(c)", "(i)", "(ii)"]
-    assert [i.label for i in (*nine, *ten)] == ["(a)", "(b)", "(c)", "(i)", "(ii)"]
+    assert [plan.units[i.unit].label for i in (*nine, *ten)] == ["(I)", "(II)", "(III)", "(a)", "(b)"]
+    assert [i.label for i in (*nine, *ten)] == ["(I)", "(II)", "(III)", "(a)", "(b)"]
     # the sibling at level nine is on the list of level nine: the lists past it have their own, so it needs no restart
     again_plan = plan.units[again.unit]
     assert (again.number, again_plan.count, again_plan.cause) == (2, 2, ()) and again_plan.ilvl == 8
@@ -506,13 +517,6 @@ def test_a_list_nested_past_the_levels_the_plan_has_is_clamped_and_reported_once
     assert found.level == "warning" and found.line == deep[36].line and "36" in found.message
 
 
-def test_a_list_that_goes_on_from_a_sibling_with_a_fixed_start_is_a_warning_not_a_restart() -> None:
-    _, _, diagnostics = planned("# A\n\n- a\n  1. x\n\n  Between.\n\n  - w\n\n  1. z\n")
-    assert [(d.rule, d.level) for d in diagnostics] == [
-        ("render-docx-static-restart", "info"), ("render-docx-shared-counter", "warning")]
-    assert "Restart at 1" not in diagnostics[1].message
-
-
 # -- Paragraphs ----------------------------------------------------------------------
 
 
@@ -536,7 +540,7 @@ def test_paragraphs_are_not_numbered_unless_the_style_numbers_them() -> None:
 
 # -- Labels that need the section: on the heading list (§13.2) --------------------------------------------------
 
-CONTINENTAL_ITEMS = "# A\n\n- x\n  - y\n  - z\n    - w\n- v\n\n## B\n\n- u\n"
+CONTINENTAL_ITEMS = "# A\n\n- x\n  - y\n  - z\n    - w\n- v\n\n# B\n\n## C\n\n- u\n"
 
 
 def test_an_item_whose_label_needs_the_section_rides_the_heading_list_one_level_below_the_section() -> None:
@@ -547,9 +551,9 @@ def test_an_item_whose_label_needs_the_section_rides_the_heading_list_one_level_
     assert plan.nums[1].abstract_id == plan.heading_num_id - 1 == 0 and plan.nums[1].start_overrides == ((1, 1),)
     assert [a.kind for a in plan.abstract_nums] == ["headings"]  # no abstractNum of the items' own is made
     assert plan.units[x.unit].cause == () and not plan.units[x.unit].alt
-    assert [x.label, v.label, u.label] == ["1.1", "1.2", "1.1.1"]
+    assert [x.label, v.label, u.label] == ["1.1", "1.2", "2.1.1"]
     # an item under a level-2 section is on the level after that: %1.%2.%3
-    assert shown(plan, u) == [(4, 2, "1.1.1")]
+    assert shown(plan, u) == [(3, 2, "2.1.1")]
     assert plan.abstract_nums[0].levels[2].lvl_text == "%1.%2.%3"
     # the items are no headings: no heading style and a name of their own for their indent
     assert plan.units[x.unit].ind == (plan.abstract_nums[0].levels[1].left,) * 2
@@ -561,25 +565,22 @@ def test_the_heading_levels_an_item_stands_on_are_not_changed_by_it() -> None:
     assert plain.abstract_nums[0].levels[:5] == with_items.abstract_nums[0].levels[:5]
 
 
-def test_a_sub_heading_after_the_items_of_its_section_is_restarted_where_the_resolver_is() -> None:
-    tree, plan, diagnostics = planned(CONTINENTAL_ITEMS, style="continental")
-    b = tree.sections[1]
-    # Word's counter of the level is shared by the sub-heading and the items: 1.3 where the resolver has 1.1 again
-    assert (b.label, plan.units[b.unit].label, plan.units[b.unit].cause) == ("1.1", "1.1", ("resync",))
-    assert plan.units[b.unit].explicit  # a num of its own: the paragraph has to carry it
-    assert plan.units[b.unit].explicit  # a num of its own: the paragraph must carry it
-    assert plan.nums[plan.units[b.unit].num_id - 1].start_overrides == ((1, 1),)
-    [found] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert found.level == "warning" and found.line == b.line
-    assert "every output format" in found.message and "designation 1.1" in found.message
-    assert "render-docx-number-mismatch" not in rules(diagnostics) and "render-docx-section-label" not in rules(diagnostics)
+def test_the_items_of_a_section_with_sub_headings_are_not_on_the_heading_list() -> None:
+    # Numbered with the section's they would be 1.1 as the sub-heading is, so they take the formats of the levels below
+    # (§13.2), and the heading goes on by structure.
+    tree, plan, diagnostics = planned("# A\n\n- x\n  - y\n- z\n\n## B\n\n- u\n", style="continental")
+    x, y, z, u = items(tree)
+    assert shown(plan, x, y, z) == [(2, 0, "a)"), (2, 1, "i)"), (2, 0, "b)")]
+    assert plan.abstract_nums[1].kind == "enumerated" and shown(plan, u) == [(3, 2, "1.1.1")]
+    b = plan.units[tree.sections[1].unit]
+    assert (b.label, b.num_id, b.explicit, b.cause) == ("1.1", 1, False, ()) and diagnostics == []
 
 
-def test_a_resync_is_reported_once_with_the_number_of_places_that_do_the_same() -> None:
-    body = "".join(f"# S{i}\n\n- a\n\n## T{i}\n\n" for i in range(5))
-    _, _, diagnostics = planned(body, style="continental")
-    [found] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert found.message.endswith("4 more units do the same.")
+def test_the_items_of_a_section_go_on_after_text_on_one_num() -> None:
+    # The count of section-qualified numbers runs through the whole section (§13.2).
+    tree, plan, diagnostics = planned("# A\n\n- x\n\nText.\n\n- y\n- z\n\n# B\n\n- u\n", style="continental")
+    assert shown(plan, *items(tree)) == [(2, 1, "1.1"), (2, 1, "1.2"), (2, 1, "1.3"), (4, 1, "2.1")]
+    assert diagnostics == []
 
 
 def test_a_list_nested_in_an_item_on_the_heading_list_rides_the_levels_reserved_for_it() -> None:
@@ -591,12 +592,12 @@ def test_a_list_nested_in_an_item_on_the_heading_list_rides_the_levels_reserved_
     levels = plan.abstract_nums[0].levels
     assert [(levels[i].num_fmt, levels[i].lvl_text) for i in (5, 6)] == [("lowerLetter", "%6)"), ("lowerRoman", "%7)")]
     assert [(levels[i].num_fmt, levels[i].lvl_text) for i in (7, 8)] == [("decimal", "%8"), ("decimal", "%9")]  # unused
-    assert len(plan.nums) == 4 and plan.nums[1].start_overrides == ((1, 1),)
+    assert len(plan.nums) == 3 and plan.nums[1].start_overrides == ((1, 1),)
     # one step in from the text of the item it is nested in, as the items of any list are
     assert plan.units[y.unit].ind == (plan.units[x.unit].ind[0] + 567, 567)
     assert plan.units[w.unit].ind == (plan.units[x.unit].ind[0] + 1134, 567)
     # the item after the nested ones goes on, and a new item's list restarts by structure
-    assert plan.units[v.unit].count == 2 and diagnostics[0].rule == "render-docx-shared-counter"
+    assert plan.units[v.unit].count == 2 and diagnostics == []
 
 
 def test_a_nested_list_under_a_new_item_on_the_heading_list_restarts_by_structure() -> None:
@@ -606,12 +607,13 @@ def test_a_nested_list_under_a_new_item_on_the_heading_list_restarts_by_structur
     assert len(plan.nums) == 2 and plan.units[y.unit].cause == ("reserved-level",)
 
 
-def test_siblings_nested_in_one_item_on_the_heading_list_go_on_counting() -> None:
-    body = "# A\n\n- a\n  - x\n  - y\n\n  Between.\n\n  - z\n"
+def test_a_second_list_nested_in_an_item_on_the_heading_list_starts_again() -> None:
+    body = "# A\n\n- a\n  - x\n  - y\n\n  Between.\n\n  - z\n- b\n"
     tree, plan, diagnostics = planned(body, style="continental")
-    assert [(plan.units[i.unit].label, plan.units[i.unit].num_id) for i in items(tree)[1:]] == [
-        ("a)", 2), ("b)", 2), ("c)", 2)]
-    assert len(plan.nums) == 2 and diagnostics == []
+    x, y, z, b = items(tree)[1:]
+    assert shown(plan, x, y, z, b) == [(2, 5, "a)"), (2, 5, "b)"), (3, 5, "a)"), (2, 1, "1.2")]
+    assert plan.units[z.unit].cause == ("restart-sibling", "reserved-level")
+    assert plan.nums[2].start_overrides == ((5, 1),) and rules(diagnostics) == {"render-docx-static-restart"}
 
 
 def test_a_reserved_level_is_defined_on_first_use_and_only_when_it_is_used() -> None:
@@ -629,21 +631,12 @@ def test_a_reserved_level_is_shared_by_every_list_that_reads_as_it_does() -> Non
     assert [level.lvl_text for level in plan.abstract_nums[0].levels[5:7]] == ["%6)", "%7"]
 
 
-def test_a_nested_label_that_shows_the_section_does_not_ride_the_reserved_levels() -> None:
-    # depth 3 of the continental style is the first level's label again, {section}.{n}
+def test_the_levels_below_a_section_qualified_item_begin_again_without_it() -> None:
+    # the first format of the continental style is for first-level items: a list four deep is 1), not {section}.{n}
     body = "# A\n\n- x\n  - y\n    - z\n      - w\n        - v\n"
     tree, plan, diagnostics = planned(body, style="continental")
-    x, y, z, w, v = items(tree)
-    assert [plan.units[i.unit].ilvl for i in (x, y, z)] == [1, 5, 6]
-    assert plan.units[w.unit].ilvl == 3 and plan.units[w.unit].cause == ("restart-section", "label-fallback")
-    assert plan.units[w.unit].label == "1" and w.label == "1.1"
-    # it is one step in from the item it is nested in, on whatever list it is
-    assert plan.units[w.unit].ind == (plan.units[z.unit].ind[0] + 567, 567)
-    # the list after it is on the family's abstractNum too, under a parent that is not on the heading list
-    assert [a.kind for a in plan.abstract_nums] == ["headings", "enumerated"]
-    assert plan.units[v.unit].ilvl == 4 and plan.units[v.unit].cause == ()
-    assert [(d.rule, d.level) for d in diagnostics] == [
-        ("render-docx-static-restart", "info"), ("render-docx-section-label", "warning")]
+    assert shown(plan, *items(tree)) == [(2, 1, "1.1"), (2, 5, "a)"), (2, 6, "i)"), (2, 7, "A)"), (2, 8, "1)")]
+    assert [a.kind for a in plan.abstract_nums] == ["headings"] and diagnostics == []
 
 
 FIVE_LEVELS = {"enumeration.levels": [
@@ -674,13 +667,13 @@ def test_a_nested_list_before_a_level_5_section_falls_back_without_a_section_lab
     # The level after the fifth heading level is kept for the units of the level-5 section, so the nested list of an
     # earlier section cannot have it: it keeps the family's abstractNum, restarted by a fixed setting (information),
     # and its label, which has no section in it, is not reported.
-    body = "# A\n\n- x\n  - y\n    - z\n\n## B\n\n### C\n\n#### D\n\n##### E\n\n- five\n"
+    body = "# A\n\n- x\n  - y\n    - z\n\n# F\n\n## B\n\n### C\n\n#### D\n\n##### E\n\n- five\n"
     tree, plan, diagnostics = planned(body, style="continental")
     x, y, z, five = items(tree)
     assert plan.units[x.unit].ilvl == 1 and plan.units[five.unit].ilvl == 5
     assert plan.units[y.unit].cause == ("restart-section",) and plan.units[y.unit].ilvl == 1
     assert plan.units[z.unit].cause == () and plan.units[z.unit].ilvl == 2
-    assert rules(diagnostics) == {"render-docx-static-restart", "render-docx-shared-counter"}  # B follows the clause
+    assert rules(diagnostics) == {"render-docx-static-restart"}
     assert plan.abstract_nums[0].levels[5].lvl_text == "%1.%2.%3.%4.%5.%6"
     # without the level-5 section the same lists ride the reserved levels
     tree, plan, diagnostics = planned("# A\n\n- x\n  - y\n    - z\n", style="continental")
@@ -713,11 +706,12 @@ def test_the_level_after_the_fifth_is_kept_for_level_5_sections_when_the_documen
 
 def test_a_level_a_different_label_has_taken_is_not_shared() -> None:
     # the numbered paragraphs under a level-5 section need another text on the level after the section's than the
-    # items: the second kind falls back, and says so
+    # items, whose label shows their path: the second kind falls back, and says so
     body = "# A\n\n## B\n\n### C\n\n#### D\n\n##### E\n\n- five\n\nPara.\n"
     levels = {"paragraphs.numbered": True, "paragraphs.format": {"counter": "decimal", "label": "{section}-{n}",
-                                                                 "ref": "-{n}"}}
-    tree, plan, diagnostics = planned(body, style="continental", overrides=levels)
+                                                                 "ref": "-{n}"},
+              "enumeration.levels": [{"counter": "decimal", "label": "{path}", "ref": "({n})"}]}
+    tree, plan, diagnostics = planned(body, overrides=levels)
     [paragraph] = [u for u in units(tree) if isinstance(u, Paragraph)]
     assert plan.units[paragraph.unit].cause == ("label-fallback",) and plan.units[paragraph.unit].label == "-1"
     assert plan.units[items(tree)[0].unit].ilvl == 5
@@ -736,41 +730,39 @@ def test_a_label_the_heading_list_cannot_show_is_written_without_the_section_and
     assert found.line == x.line
 
 
-def test_under_the_none_scheme_the_label_that_needs_the_section_is_written_without_it() -> None:
+def test_under_the_none_scheme_section_qualified_items_count_alone() -> None:
     tree, plan, diagnostics = planned("# A\n\n- x\n", style="continental", overrides=NONE)
     [x] = items(tree)
-    assert (x.label, plan.units[x.unit].label, plan.units[x.unit].cause) == ("A.1", "1", ("label-fallback",))
-    assert rules(diagnostics) == {"render-docx-section-label"}
+    assert (x.label, plan.units[x.unit].label, plan.units[x.unit].cause) == ("1", "1", ())  # §13.2: no section number
+    assert diagnostics == []
 
 
 def test_the_items_of_a_quote_do_not_ride_the_heading_list() -> None:
     tree, plan, diagnostics = planned("# A\n\n> - quoted\n\n- real\n", style="continental")
-    quoted, real = items(tree)
-    assert plan.units[quoted.unit].cause == ("label-fallback",) and plan.units[quoted.unit].label == "1"
-    assert shown(plan, real)[0][1:] == (1, "1.1")
-    assert rules(diagnostics) == {"render-docx-section-label"}
+    assert shown(plan, *items(tree)) == [(2, 0, ""), (3, 1, "1.1")] and diagnostics == []
 
 
 def test_numbered_paragraphs_whose_label_needs_the_section_ride_the_heading_list_too() -> None:
-    tree, plan, diagnostics = planned("# A\n\nOne.\n\nTwo.\n\n## B\n\nThree.\n", overrides=PARAGRAPHS)
+    tree, plan, diagnostics = planned("# A\n\nOne.\n\nTwo.\n\n# B\n\n## C\n\nThree.\n", overrides=PARAGRAPHS)
     one, two, three = [u for u in units(tree) if isinstance(u, Paragraph)]
     assert [(plan.units[p.unit].num_id, plan.units[p.unit].ilvl, plan.units[p.unit].label) for p in (one, two, three)] \
-        == [(2, 1, "1.1"), (2, 1, "1.2"), (4, 2, "1.1.1")]
-    assert [a.kind for a in plan.abstract_nums] == ["headings"]
-    # B's own number goes on from Word's counter of the level unless restarted
-    assert plan.units["s2"].cause == ("resync",) and rules(diagnostics) == {"render-docx-shared-counter"}
+        == [(2, 1, "1.1"), (2, 1, "1.2"), (3, 2, "2.1.1")]
+    assert [a.kind for a in plan.abstract_nums] == ["headings"] and diagnostics == []
+    # where the section has a sub-heading, which would be 1.1 too, they are in parentheses on a list of their own
+    tree, plan, diagnostics = planned("# A\n\nOne.\n\n## B\n\nTwo.\n", overrides=PARAGRAPHS)
+    one, two = [u for u in units(tree) if isinstance(u, Paragraph)]
+    assert [(plan.units[p.unit].num_id, plan.units[p.unit].ilvl, plan.units[p.unit].label) for p in (one, two)] \
+        == [(2, 0, "(1)"), (3, 2, "1.1.1")]
+    assert plan.units["s2"].cause == () and diagnostics == []
 
 
-def test_items_in_the_middle_of_numbered_paragraphs_share_their_counter_and_the_paragraph_after_is_restarted() -> None:
-    # continental's paragraphs are (1), a list of their own; made {section}.{n} they share the level with the items
-    levels = {"paragraphs.numbered": True, "paragraphs.format": {"counter": "decimal", "label": "{section}.{n}",
-                                                                 "ref": ".{n}"}}
-    tree, plan, diagnostics = planned("# A\n\nOne.\n\n- x\n- y\n\nTwo.\n", style="continental", overrides=levels)
+def test_items_in_the_middle_of_numbered_paragraphs_have_a_list_of_their_own() -> None:
+    # They belong to the paragraph before them, 1.1(a) (§13.3), and the paragraph after goes on by structure.
+    tree, plan, diagnostics = planned("# A\n\nOne. {#one}\n\n- x {#x}\n- y\n\nTwo {{ref: x}}.\n", overrides=PARAGRAPHS)
     one, x, y, two = units(tree)[1:]
-    assert [(plan.units[u.unit].label, plan.units[u.unit].cause) for u in (one, x, y, two)] == [
-        ("1.1", ()), ("1.1", ()), ("1.2", ()), ("1.2", ("resync",))]  # the renderer counts them apart
-    assert plan.nums[plan.units[two.unit].num_id - 1].start_overrides == ((1, 2),)
-    assert rules(diagnostics) == {"render-docx-shared-counter"}
+    assert [(plan.units[u.unit].num_id, plan.units[u.unit].label, plan.units[u.unit].cause) for u in (one, x, y, two)] == [
+        (2, "1.1", ()), (3, "(a)", ()), (3, "(b)", ()), (2, "1.2", ())]
+    assert refs_of(tree, plan) == [("1.1(a)", "REF one + REF x")] and diagnostics == []
 
 
 def test_an_item_nested_under_a_foreign_parent_reports_a_section_label_once() -> None:
@@ -782,22 +774,9 @@ def test_an_item_nested_under_a_foreign_parent_reports_a_section_label_once() ->
     assert [d.rule for d in diagnostics].count("render-docx-section-label") == 1
 
 
-def test_a_quote_inside_a_preamble_item_with_a_path_label_does_not_show_the_counter_of_a_list_it_is_not_in() -> None:
-    # the quote is built on no item, so its path is its own counter; the enumerated level would show the counter of
-    # whatever the level above counted last ((a)(1)), so the list takes the detached levels, which draw it as it is
-    levels = [{"counter": "lower-alpha", "label": "({n})", "ref": "({n})"},
-              {"counter": "decimal", "label": "{path}", "ref": "({n})"}]
-    tree, plan, diagnostics = planned("- a\n\n  > - quoted\n\n# A\n", overrides={"enumeration.levels": levels})
-    _, quoted = items(tree)
-    assert quoted.parent_unit is None and quoted.label == "(1)"
-    assert plan.units[quoted.unit].cause == () and plan.units[quoted.unit].label == "(1)"
-    assert [a.kind for a in plan.abstract_nums] == ["headings", "enumerated", "detached"]
-    assert diagnostics == []
-
-
 def test_a_preamble_item_needs_no_section_and_is_not_reported() -> None:
     _, plan, diagnostics = planned("- x\n\n# A\n", style="continental")
-    assert plan.units["u1"].label == "1" and diagnostics == []
+    assert plan.units["u1"].label == "a)" and diagnostics == []
 
 
 # -- Labels that show the path: the reserved levels of the heading list, and the detached levels ----------------
@@ -840,18 +819,18 @@ def test_a_path_label_nested_in_a_clause_rides_the_reserved_levels_with_the_coun
 def test_a_path_list_in_a_section_of_another_level_cannot_share_the_reserved_level_and_is_detached() -> None:
     # under a level-2 section the clause is on the level after it: the reserved level would read %1.%2.%3(%6), which
     # the first list has taken as %1.%2(%6)
-    body = ("# A {#a}\n\n- one {#i1}\n  - two {#i2}\n\n## B {#b}\n\n- bee {#k1}\n  - kay {#k2}\n  - kay two {#k3}\n\n"
+    body = ("# A {#a}\n\n- one {#i1}\n  - two {#i2}\n\n# Z\n\n## B {#b}\n\n- bee {#k1}\n  - kay {#k2}\n  - kay two {#k3}\n\n"
             "Refs: {{ref: i2}} {{ref: k2}} {{ref: k3}}\n")
     tree, plan, diagnostics = planned(body, **PATH_ITEMS)
     _, two, _, kay, kay_two = [i for i in items(tree) if i.number is not None][:5]
     assert plan.units[two.unit].cause == ("reserved-level",) and plan.units[two.unit].label == "1.1(a)"
-    assert [(plan.units[i.unit].label, i.label) for i in (kay, kay_two)] == [("(a)", "1.1.1(a)"), ("(b)", "1.1.1(b)")]
+    assert [(plan.units[i.unit].label, i.label) for i in (kay, kay_two)] == [("(a)", "2.1.1(a)"), ("(b)", "2.1.1(b)")]
     assert plan.units[kay.unit].cause == ("restart-section", "label-fallback")
     assert [a.kind for a in plan.abstract_nums if a.kind == "detached"] == ["detached"]
     assert plan.units[kay.unit].ilvl == 1 and plan.abstract_nums[plan.nums[plan.units[kay.unit].num_id - 1].abstract_id].kind == "detached"
     # the label is shorter in Word, and the references to it are fields all the same
-    assert refs_of(tree, plan) == [("1.1(a)", "REF i2"), ("1.1.1(a)", "REF k1 + REF k2"),
-                                   ("1.1.1(b)", "REF k1 + REF k3")]
+    assert refs_of(tree, plan) == [("1.1(a)", "REF i2"), ("2.1.1(a)", "REF k1 + REF k2"),
+                                   ("2.1.1(b)", "REF k1 + REF k3")]
     [restart] = [d for d in diagnostics if d.rule == "render-docx-static-restart"]
     [lost] = [d for d in diagnostics if d.rule == "render-docx-section-label"]
     assert restart.level == "info" and "carries the section" in restart.message
@@ -872,8 +851,8 @@ def test_a_path_list_nested_past_the_reserved_levels_is_detached() -> None:
     # depth 5 and the list under it: the detached levels, one num for both, restarted by structure inside
     assert [plan.units[i.unit].cause for i in found[5:]] == [("restart-section", "label-fallback"), ("label-fallback",)]
     assert plan.units[found[5].unit].num_id == plan.units[found[6].unit].num_id
-    assert [plan.units[i.unit].label for i in found[5:]] == ["(a)", "1"]
-    assert [text for text, _ in refs_of(tree, plan)][-2:] == ["1.1(a)(i)(A)(1)(a)", "1.1(a)(i)(A)(1)(a).1"]
+    assert [plan.units[i.unit].label for i in found[5:]] == ["(a)", "(a)"]
+    assert [text for text, _ in refs_of(tree, plan)][-2:] == ["1.1(a)(i)(A)(1)(a)", "1.1(a)(i)(A)(1)(a)(a)"]
     assert all(plan.refs[i.target_unit].exact and not plan.refs[i.target_unit].fixed
                for i in iter_tree_inlines(tree) if isinstance(i, CrossRef))
     assert [d.rule for d in diagnostics] == ["render-docx-static-restart", "render-docx-section-label",
@@ -939,17 +918,6 @@ def test_the_detached_levels_hold_each_levels_own_counter_alone_and_exist_only_w
     assert detached.multi_level == "hybridMultilevel" and len(detached.levels) == 9
 
 
-def test_a_label_whose_counters_are_not_the_end_of_its_designation_keeps_the_level_that_shows_less() -> None:
-    # {section}.{n} at depth 3 of the continental style would show the section's counter before the item's, but the
-    # designation of the item ends with ".1": no field for the label could stand for it, so the label is written
-    # without the section (reported) and the reference is made of fields
-    body = "# A\n\n- x {#x}\n  - y {#y}\n    - z {#z}\n      - w {#w}\n\nRef {{ref: w}}\n"
-    tree, plan, diagnostics = planned(body, style="continental")
-    [(text, fields)] = refs_of(tree, plan)
-    assert text == "1.1(a)(i).1" and fields == 'REF x + "(" + REF y + "(" + REF z + "." + REF w'
-    assert plan.units["u4"].cause == ("restart-section", "label-fallback") and plan.units["u4"].label == "1"
-
-
 # -- Counters Word writes differently --------------------------------------------------
 
 
@@ -989,7 +957,7 @@ def test_roman_numerals_from_4000_are_reported() -> None:
     assert found.line == items[3999].line and "'4000'" in found.message and "'mmmm'" in found.message
 
 
-# -- Alternatives that share a number (§15.8) -------------------------------------------------------------------
+# -- Alternatives that share a number (§T8) -------------------------------------------------------------------
 
 SECTIONS = ("# Intro\n\n# D {#d when=forum:courts}\n\n## Sub {#s1}\n\n## Sub two {#s2}\n\n# D {#d when=forum:arb}\n\n"
             "## Sub alt\n\n- q\n\n# D {#d when=forum:expert}\n\n## Sub exp\n\n## Sub exp two\n\n## Sub exp three\n\n"
@@ -1136,34 +1104,24 @@ def test_a_designation_below_an_alternative_is_made_of_the_holders_counters() ->
     assert "render-docx-reference" not in rules(diagnostics)
 
 
-def test_a_unit_that_shares_a_number_but_finds_another_count_in_the_level_is_restarted_not_made_an_alternative() -> None:
-    # Two clauses of the later alternative's sub-section counted the level of the heading list between: the number the
-    # sub-sub-section shares is not the one the level holds, so Word's counter is restarted at it instead of a field
-    # standing for a unit that is not where it is.
+def test_the_items_of_a_section_with_sub_headings_leave_the_counter_of_the_next_heading_alone() -> None:
     body = ("# D {#d when=forum:courts}\n\n## Sub {#s}\n\n### Deeper {#t}\n\n# D {#d when=forum:arb}\n\n"
             "## Sub alt\n\n- clause one\n- clause two\n\n### Deeper alt\n")
     tree, plan, diagnostics = planned(body, ALTERNATIVES, style="continental")
-    deeper = tree.sections[5]
-    assert deeper.shares_number_with == "s3"
-    mine = plan.units[deeper.unit]
-    assert (mine.alt, mine.cause, mine.label, mine.count, mine.explicit) == (None, ("resync",), "1.1.1", 1, True)
-    assert mine.num_id not in (0, None) and plan.nums[mine.num_id - 1].start_overrides == ((2, 1),)
-    assert "render-docx-shared-counter" in rules(diagnostics)
+    mine = plan.units[tree.sections[5].unit]
+    assert (mine.alt, mine.cause, mine.label, mine.num_id) == (None, (), "1.1.1", plan.units["s5"].num_id)
+    assert shown(plan, *items(tree)) == [(3, 0, "a)"), (3, 0, "b)")]
+    assert rules(diagnostics) == {"render-docx-alternative"}
 
 
-def test_the_holder_is_the_unit_that_holds_the_level_now_not_always_the_first_alternative() -> None:
-    # A clause on the same level of the heading list counted between the two paragraphs that share a number: the level
-    # holds the clause's 1.1 now, and the later alternative shows that (the designations below it are made of the
-    # counters the level holds), so it refers to the clause. Nothing is off: the text is the same.
-    levels = {"paragraphs.numbered": True, "paragraphs.format": {"counter": "decimal", "label": "{section}.{n}",
-                                                                 "ref": ".{n}"}}
+def test_a_paragraph_after_items_shows_the_number_of_the_alternative_it_repeats() -> None:
     body = "# S\n\nPara. {#p when=forum:courts}\n\n- clause {#i}\n\nPara arb. {#p when=forum:arb}\n\nAfter.\n"
-    tree, plan, diagnostics = planned(body, ALTERNATIVES, style="continental", overrides=levels)
-    first, clause, later, after = [u for u in units(tree)][1:]
+    tree, plan, diagnostics = planned(body, ALTERNATIVES, overrides=PARAGRAPHS)
+    first, clause, later, after = units(tree)[1:]
     assert plan.units[later.unit].num_id == 0 and plan.units[later.unit].label == "1.1"
-    assert plan.units[later.unit].alt.segments[0].bookmark == plan.units[clause.unit].bookmarks[0]
-    assert plan.units[first.unit].bookmarks == ("ld_p",) and plan.units[after.unit].label == "1.2"
-    assert "render-docx-number-mismatch" not in rules(diagnostics)
+    assert plan.units[later.unit].alt.segments[0].bookmark == plan.units[first.unit].bookmarks[0] == "ld_p"
+    assert plan.units[clause.unit].label == "(a)" and plan.units[after.unit].label == "1.2"
+    assert rules(diagnostics) == {"render-docx-alternative"}
 
 
 def test_the_alternatives_of_a_document_are_one_information_naming_the_first() -> None:
@@ -1176,17 +1134,6 @@ def test_the_alternatives_of_a_document_are_one_information_naming_the_first() -
     assert f"line {tree.sections[0].line}" in found.message and "condition values" in found.message
     _, _, diagnostics = planned("# A\n\n# B\n", ALTERNATIVES)
     assert "render-docx-alternative" not in rules(diagnostics)
-
-
-def test_the_message_about_a_restarted_unit_says_what_an_edit_does_to_it() -> None:
-    _, _, diagnostics = planned(CONTINENTAL_ITEMS, style="continental")
-    [heading] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert "if it is deleted in Word the headings after it read higher" in heading.message
-    levels = {"paragraphs.numbered": True, "paragraphs.format": {"counter": "decimal", "label": "{section}.{n}",
-                                                                 "ref": ".{n}"}}
-    _, _, diagnostics = planned("# A\n\nOne.\n\n- x\n- y\n\nTwo.\n", style="continental", overrides=levels)
-    [paragraph] = [d for d in diagnostics if d.rule == "render-docx-shared-counter"]
-    assert "inserted or deleted before it in Word does not move it" in paragraph.message
 
 
 def test_the_contents_show_the_number_the_alternative_shares() -> None:
@@ -1342,8 +1289,7 @@ def test_a_percent_that_cannot_be_mistaken_is_fine() -> None:
 
 
 def test_settings_that_are_off_are_not_checked() -> None:
-    overrides = {"enumeration.enabled": False, "enumeration.levels": [
-        {"counter": "decimal", "label": "%1{n}", "ref": "{n}"}]}
+    overrides = {"paragraphs.numbered": False, "paragraphs.format": {"counter": "decimal", "label": "%1{n}", "ref": "{n}"}}
     assert docx_style_errors(load_style(overrides=overrides)) == []
     assert docx_style_errors(load_style(overrides={"numbering.scheme": "none"})) == []
 
@@ -1455,7 +1401,7 @@ def assert_planned_as_resolved(result, plan, diagnostics) -> None:  # noqa: ANN0
     diagnostic is reported exactly where there is one."""
     tree = result.tree
     found = rules(diagnostics)
-    # A document that skips a heading level (a Core Error, which the renderer still draws) is the one exception: Word
+    # A document that skips a heading level (an Error, which the renderer still draws) is the one exception: Word
     # is expected to read the level that was skipped as 0 where the renderer and LibreOffice count it as 1, and the
     # catch-all ``render-docx-number-mismatch`` may then report units Word counts off.
     skips = any("skipped-level" in unit.cause for unit in plan.units.values())
@@ -1487,7 +1433,10 @@ def assert_planned_as_resolved(result, plan, diagnostics) -> None:  # noqa: ANN0
     assert found & {"render-docx-roman-overflow", "render-docx-letter-overflow"} == own_rules
     assert skips or "render-docx-number-mismatch" not in found, "a placement is wrong: " + "; ".join(
         d.message for d in diagnostics if d.rule == "render-docx-number-mismatch")
-    assert ("render-docx-alternative" in found) == any(u.alt is not None for u in plan.units.values())
+    assert ("render-docx-alternative" in found) == any("alternative" in u.cause for u in plan.units.values())
+    # An item of a quote is numbered as written (§8.4), or a bullet.
+    assert all(plan.units[i.unit].num_id == 0 and "written" in plan.units[i.unit].cause
+               for i in items(tree) if i.number is None and i.label)
     assert all(d.rule.startswith("render-docx-") for d in diagnostics)
     assert {u.unit for u in units(tree)} == set(plan.units)
     # Every num with an override is used, by a unit whose level the override names.
@@ -1512,7 +1461,7 @@ def assert_planned_as_resolved(result, plan, diagnostics) -> None:  # noqa: ANN0
     for unit in units(tree):
         mine = plan.units[unit.unit]
         on_headings = mine.num_id is not None and nums.get(mine.num_id) in headings and not isinstance(unit, Section)
-        if mine.alt is not None:  # a later alternative stands where the unit it repeats does
+        if "alternative" in mine.cause:  # a later alternative stands where the unit it repeats does
             on_headings = by_bookmark[mine.alt.segments[0].bookmark] in indented
         if not isinstance(unit, Section) and (on_headings or unit.parent_unit in indented):
             indented.add(unit.unit)
@@ -1568,7 +1517,8 @@ def _random_list(rng: random.Random, depth: int, indent: str, limit: int) -> lis
                 lines += ["", f"{inner}Between.", ""]
                 lines.extend(_random_list(rng, depth + 1, inner, limit))
         if depth < 3 and rng.random() < 0.12:
-            lines += ["", f"{inner}> - quoted", f"{inner}> - quoted too", ""]
+            marks = rng.choice((("-", "-"), ("4.", "5.")))
+            lines += ["", f"{inner}> {marks[0]} quoted", f"{inner}> {marks[1]} quoted too", ""]
     return lines + [""]
 
 
@@ -1713,10 +1663,11 @@ def test_the_random_documents_reach_every_case_the_property_is_about() -> None:
         for _, _, plan, diagnostics in alternative_runs(variant):
             seen_rules |= rules(diagnostics)
             seen_causes |= {cause for unit in plan.units.values() for cause in unit.cause}
-    assert {"render-docx-letter-overflow", "render-docx-section-label", "render-docx-static-restart",
-            "render-docx-shared-counter"} <= seen_rules
-    assert {"restart-family", "restart-section", "restart-alternative", "restart-depth", "resync", "label-fallback",
-            "skipped-level", "alternative", "reserved-level"} <= seen_causes
+    assert {"render-docx-letter-overflow", "render-docx-section-label", "render-docx-static-restart"} <= seen_rules
+    assert {"restart-family", "restart-section", "restart-alternative", "restart-sibling", "restart-depth",
+            "label-fallback", "skipped-level", "alternative", "reserved-level", "written"} <= seen_causes
+    # The numbers of a section are unique (§13.2): Word is never made to start a unit at a fixed number for that.
+    assert "resync" not in seen_causes and "render-docx-shared-counter" not in seen_rules
     assert depth >= 10
 
 
@@ -1736,7 +1687,7 @@ def test_a_reference_is_fixed_text_only_in_a_document_that_skips_a_heading_level
     """Every reference of a document without errors is made of fields and the delimiters between them, whatever the
     numbering style and the depth of its lists: the nesting past Word's nine levels has levels of its own, a path label
     is live, and the words of a label that the format repeats are one field. What cannot be a field is the number of a
-    heading level the document skips (a Core error: no unit holds it): it is text, reported, and in such a document
+    heading level the document skips (an Error: no unit holds it): it is text, reported, and in such a document
     the counters of the units Word draws differently are text too."""
     for source, _, plan, _ in (*random_runs(variant), *alternative_runs(variant)):
         skipped = any("skipped-level" in unit.cause for unit in plan.units.values())
@@ -1767,7 +1718,7 @@ EXTRA_VARIANTS: dict[str, tuple[dict, str | None]] = {
         {"counter": "decimal", "label": "{n}.", "ref": "{n}"}, {"counter": "decimal", "label": "{path}", "ref": "/{n}"}]}}, None),
     "outline-paragraph-path": ({"style": "outline", "overrides": {"paragraphs.numbered": True, "paragraphs.format": {
         "counter": "decimal", "label": "{path}", "ref": ".{n}"}}}, None),
-    "continental-paragraph-dash": ({"style": "continental", "overrides": {"paragraphs.numbered": True, "paragraphs.format": {
+    "paragraph-dash": ({"overrides": {"paragraphs.numbered": True, "paragraphs.format": {
         "counter": "decimal", "label": "{section}-{n}", "ref": "-{n}"}}}, None),
     "parenthesis-label-bare-ref": ({"overrides": {"enumeration.levels": [
         {"counter": "lower-alpha", "label": "({n})", "ref": "{n}"}, {"counter": "lower-roman", "label": "({n})", "ref": "{n}"},
@@ -1874,9 +1825,10 @@ Intro paragraph one. {#p1}
 # Second {#second}
 
 - a {#sa}
+  - in a {#sn}
 """
 REFERENCES = "\n" + " ".join(f"{{{{ref: {anchor}}}}}" for anchor in (
-    "alpha", "p1", "i1", "n2", "d1", "beta", "gamma", "o2", "b1", "delta", "eps", "ei", "second", "sa", "i3"))
+    "alpha", "p1", "i1", "n2", "d1", "beta", "gamma", "o2", "b1", "delta", "eps", "ei", "second", "sa", "sn", "i3"))
 
 ARTICLE = {"numbering.levels": [{"counter": "upper-roman", "label": "Article {n}", "ref": "{n}"}]}
 SECTION_SIGN = {"numbering.levels": [{"counter": "decimal", "label": "§ {n}", "ref": "{n}"}],
@@ -1926,15 +1878,16 @@ COVERS = [
      'REF alpha + REF beta + REF gamma + "(" + REF o2 + ")"'),
     # continental: an item rides the heading list's next level (%1.%2), so one field is its whole number; an item
     # nested in an item is written "b)" and referred to as "(b)"
-    ("continental", {"style": "continental"}, "i1", "1.1", "REF i1"),
-    ("continental", {"style": "continental"}, "n2", "1.2(b)", 'REF i2 + "(" + REF n2'),
-    ("continental", {"style": "continental"}, "d1", "1.2(b)(i)", 'REF i2 + "(" + REF n2 + "(" + REF d1'),
+    ("continental", {"style": "continental"}, "ei", "1.1.1.1.1.1", "REF ei"),
+    ("continental", {"style": "continental"}, "sn", "2.1(a)", 'REF sa + "(" + REF sn'),
+    # in a section that has sub-headings an item is "a)" too, and referred to through the paragraph before it (§13.3)
+    ("continental", {"style": "continental"}, "n2", "1(1)(b)(ii)", 'REF alpha + REF p1 + "(" + REF i2 + "(" + REF n2'),
     ("continental", {"style": "continental"}, "p1", "1(1)", "REF alpha + REF p1"),
     ("continental", {"style": "continental"}, "gamma", "1.1.1", "REF gamma"),
     # the none scheme: the text of the heading, then the pieces after a space
     ("none", {"overrides": {"numbering.scheme": "none"}}, "alpha", "Alpha", "REF alpha \\h"),
-    ("none", {"overrides": {"numbering.scheme": "none"}}, "d1", "Alpha (b) (ii) (A)",
-     'REF alpha \\h + " " + REF i2 + " " + REF n2 + " " + REF d1'),
+    ("none", {"overrides": {"numbering.scheme": "none"}}, "d1", "Alpha (b)(ii)(A)",
+     'REF alpha \\h + " " + REF i2 + REF n2 + REF d1'),
     ("none", {"overrides": {"numbering.scheme": "none"}}, "o2", "Gamma (2)", 'REF gamma \\h + " (" + REF o2 + ")"'),
     # words and symbols in a label that the reference leaves out: \t drops them, the format puts them back
     ("article", {"overrides": {**ARTICLE, "references.format": "Article {designation}"}}, "alpha", "Article I", "REF alpha"),
@@ -1990,15 +1943,11 @@ def test_a_reference_to_an_item_in_another_section_is_built_from_the_chain_of_it
     assert all(r.exact for r in refs.values()) and not [d for d in diagnostics if "reference" in d.rule]
 
 
-def test_a_reference_to_a_unit_the_style_does_not_number_shows_the_designation_of_its_section() -> None:
-    body = "# Alpha {#alpha}\n\n## Beta {#beta}\n\n- bullet {#bullet}\n\nSee {{ref: bullet}}.\n"
+def test_a_list_a_reference_points_into_is_enumerated_whatever_the_style_says() -> None:
+    body = "# Alpha {#alpha}\n\n## Beta {#beta}\n\n- one {#one}\n- two\n\nSee {{ref: one}}.\n\n- bullet\n"
     tree, plan, diagnostics = planned(body, overrides={"enumeration.enabled": False})
-    [reference] = [i for i in iter_tree_inlines(tree) if isinstance(i, CrossRef)]
-    assert reference.text == "1.1" and reference.target_unit != reference.section_unit
-    assert show(plan, plan.refs[reference.target_unit].segments) == "REF beta"
-    assert plan.refs[reference.target_unit].exact and cached(plan.refs[reference.target_unit].segments) == "1.1"
-    # the bullet itself is a target nobody's field points at: it keeps its own bookmark for links
-    assert plan.units[reference.target_unit].bookmarks == ("ld_bullet",)
+    assert shown(plan, *items(tree)) == [(2, 0, "(a)"), (2, 0, "(b)"), (3, 0, "")]  # §13.2
+    assert refs_of(tree, plan) == [("1.1(a)", "REF beta + REF one")] and diagnostics == []
 
 
 def test_references_format_wraps_every_occurrence_of_the_designation() -> None:
@@ -2204,137 +2153,17 @@ def test_a_bookmark_is_a_point_unless_a_field_returns_the_text_it_holds() -> Non
     assert not plan.units["s1"].collapsed and plan.units["u1"].collapsed
 
 
-def test_a_heading_that_refers_to_itself_or_in_a_circle_has_those_references_written_as_text() -> None:
-    body = ("# A {{ref: b}} {#a}\n\n# B {{ref: a}} {#b}\n\n# C {{ref: c}} {#c}\n\n# D {{ref: e}} {#d}\n\n"
-            "# E {#e}\n\nSee {{ref: a}}.\n")
-    tree, plan, diagnostics = planned(body, overrides=NONE)
-    assert [(u, plan.units[u].literal_refs) for u in ("s1", "s2", "s3", "s4", "s5")] == [
-        ("s1", ("s2",)), ("s2", ("s1",)), ("s3", ("s3",)), ("s4", ()), ("s5", ())]  # D's reference to E is no cycle
-    found = [d for d in diagnostics if d.rule == "render-docx-reference-cycle"]
-    assert [(d.level, d.line) for d in found] == [("warning", tree.sections[i].line) for i in range(3)]
-    assert "written as text" in found[0].message and "will not follow edits" in found[0].message
-    # outside a heading, and where the number is what is referred to, nothing is a cycle
-    _, plan, diagnostics = planned(body)
-    assert not any(u.literal_refs for u in plan.units.values())
-    assert "render-docx-reference-cycle" not in rules(diagnostics)
-
-
-def test_a_reference_in_a_heading_to_a_unit_inside_another_heading_is_still_a_field() -> None:
-    body = "# A {{ref: x}} {#a}\n\n# B {#b}\n\n- x {#x}\n\n# C {{ref: b}} {#c}\n"
-    _, plan, diagnostics = planned(body, overrides=NONE)
-    assert not any(u.literal_refs for u in plan.units.values())
-    assert "render-docx-reference-cycle" not in rules(diagnostics)
-
-
-def test_two_cyclic_headings_with_the_same_text_are_both_reported() -> None:
-    body = "# Same {{ref: a}} {#a}\n\n# Same {{ref: b}} {#b}\n\n# Same {{ref: c}} {#c}\n"
-    tree, plan, diagnostics = planned(body, overrides=NONE)
-    found = [d for d in diagnostics if d.rule == "render-docx-reference-cycle"]
-    assert [d.line for d in found] == [section.line for section in tree.sections]
-    assert all(f"line {d.line}" in d.message for d in found)
-
-
-def test_the_headings_that_lead_to_each_other_are_found_by_components_not_by_walking_from_each() -> None:
-    # a ring of three with a tail into it and a chain out of it: only the ring is cyclic, whatever the order
-    successors = {"a": ["b"], "b": ["c"], "c": ["a", "d"], "t": ["a"], "d": ["e"], "e": []}
-    component, order = _components(successors)
-    assert component["a"] == component["b"] == component["c"]
-    assert len({component[n] for n in "abctde"}) == 4
-    assert [sorted(members) for members in order if len(members) > 1] == [["a", "b", "c"]]
-    # each component comes after those it leads to
-    assert order.index(["e"]) < order.index(["d"]) < order.index(next(m for m in order if "a" in m))
-    assert order.index(["t"]) == len(order) - 1
-
-
-def test_the_components_of_a_graph_agree_with_what_each_node_can_reach() -> None:
-    rng = random.Random(3)
-    for _ in range(200):
-        size = rng.randint(1, 9)
-        names = [f"n{i}" for i in range(size)]
-        graph = {n: [m for m in names if rng.random() < 0.25] for n in names}
-        component, _ = _components(graph)
-
-        def reaches(start: str, goal: str, graph: dict[str, list[str]] = graph) -> bool:
-            seen, pending = set(), list(graph[start])
-            while pending:
-                node = pending.pop()
-                if node == goal:
-                    return True
-                if node not in seen:
-                    seen.add(node)
-                    pending += graph[node]
-            return False
-
-        for a in names:
-            for b in names:
-                assert (component[a] == component[b]) == (a == b or (reaches(a, b) and reaches(b, a)))
-
-
-def test_a_very_long_chain_of_components_does_not_hit_the_recursion_limit() -> None:
-    chain = {f"n{i}": [f"n{i + 1}"] for i in range(50_000)}
-    component, order = _components(chain)
-    assert len(order) == 50_001 and len(set(component.values())) == 50_001
-    ring = {f"n{i}": [f"n{(i + 1) % 50_000}"] for i in range(50_000)}
-    _, order = _components(ring)
-    assert len(order) == 1 and len(order[0]) == 50_000
-
-
-def _chain(count: int, close: bool) -> str:
-    """Headings that each refer to the one before (and the first to the last, with *close*): under the none scheme
-    each reference is a field for the heading's text."""
-    parts = [f"# H0 {{{{ref: h{count - 1}}}}} {{#h0}}\n" if close else "# H0 {#h0}\n"]
-    parts += [f"# H{i} see {{{{ref: h{i - 1}}}}} {{#h{i}}}\n" for i in range(1, count)]
-    return "\n".join(parts)
-
-
-@pytest.mark.parametrize("close", [False, True])
-def test_the_headings_of_a_long_chain_of_references_are_planned_in_linear_time(close: bool) -> None:
-    def seconds(count: int) -> float:
-        tree = render(FRONT + _chain(count, close), format="text", overrides=NONE).tree
-        best = float("inf")
-        for _ in range(2):
-            started = time.perf_counter()
-            plan_docx(tree)
-            best = min(best, time.perf_counter() - started)
-        return best
-
-    small, large = seconds(500), seconds(4000)
-    assert large < 30 * max(small, 0.01), (small, large)  # eight times the headings: a walk from each would be sixty-four
-    assert large < 2.0
-
-
-def test_a_ring_of_references_in_titles_is_all_text_and_a_chain_all_fields() -> None:
-    _, ring, _ = planned(_chain(30, True), overrides=NONE)
-    assert all(ring.units[f"s{i}"].literal_refs for i in range(1, 31))
-    _, chain, _ = planned(_chain(30, False), overrides=NONE)
-    assert not any(unit.literal_refs for unit in chain.units.values())
-
-
-def test_the_text_a_heading_field_returns_is_made_of_the_fields_in_the_title_it_stands_for() -> None:
-    # A's title refers to the item under it (written as text: the item's designation starts with A's own text); B's
-    # refers to A, a field for A's text, which includes the text A's title has for that reference.
-    body = "# A {{ref: i}} {#a}\n\n- x {#i}\n\n# B {{ref: a}} {#b}\n\nRefs {{ref: a}} {{ref: b}} {{ref: i}}\n"
-    tree, plan, _ = planned(body, overrides=NONE)
-    a, b = tree.sections
-    assert plan.units[a.unit].literal_refs == ("u1",) and plan.units[b.unit].literal_refs == ()
-    texts = {t: cached(plan.refs[t].segments) for t in plan.refs}
-    title_of_a = next(i.text for i in iter_tree_inlines(tree) if isinstance(i, CrossRef) and i.target_unit == "u1")
-    # B's heading text is "B " and what the field for A gives, which is A's text: "A " and the reference as text
-    assert texts[a.unit] == "A " + title_of_a
-    assert texts[b.unit] == "B " + texts[a.unit]
-
-
 # -- What the bookmark returns is what the runs show ---------------------------------------------------------------
 
 
 def test_a_heading_field_returns_the_text_of_the_runs_not_the_renderers_collapsed_designation() -> None:
-    tree, plan, diagnostics = planned("# The {{def: foo}} clause {#c}\n\nSee {{ref: c}}.\n", overrides=NONE)
+    tree, plan, diagnostics = planned("# The *whole*  clause {#c}\n\nSee {{ref: c}}.\n", overrides=NONE)
     [reference] = [i for i in iter_tree_inlines(tree) if isinstance(i, CrossRef)]
-    assert reference.text == "The clause"  # the renderer collapses the white space of a designation
+    assert reference.text == "The whole clause"  # the renderer collapses the white space of a designation
     [segment] = plan.refs[reference.target_unit].segments
-    assert segment.cached == "The  clause" and not plan.refs[reference.target_unit].exact  # what the runs show
+    assert segment.cached == "The whole  clause" and not plan.refs[reference.target_unit].exact  # what the runs show
     [found] = [d for d in diagnostics if d.rule == "render-docx-reference"]
-    assert "'The clause'" in found.message and "'The  clause'" in found.message
+    assert "'The whole clause'" in found.message and "'The whole  clause'" in found.message
 
 
 def test_the_text_of_the_runs_has_a_blanks_prompt_and_a_hard_break() -> None:
@@ -2400,22 +2229,6 @@ def test_the_reason_a_reference_is_fixed_names_what_the_style_could_change(
     assert all(r.fixed for r in plan.refs.values())
 
 
-def test_a_reference_below_a_skipped_level_whose_number_Word_draws_with_another_units_counter_says_so() -> None:
-    # the paragraph of the section after the skip is numbered 1.1.1.1 by Word too, but through the counter of the
-    # paragraph before the skip (level 2 of the heading list), not of the level the document skips
-    body = ("# Heading\n\nA paragraph. {#a1}\n\n### Heading {#h3}\n\nA paragraph. {#a22}\n\nA third. {#a23}\n\n"
-            "Refs: {{ref: a1}} {{ref: a22}}\n")
-    tree, plan, diagnostics = planned(body, overrides=PARAGRAPHS)
-    [reference] = [d for d in diagnostics if d.rule == "render-docx-reference"]
-    assert "a heading level is skipped before it (§4.1) and Word's counter for that level belongs to another unit" in reference.message
-    assert "style" not in reference.message and "label" not in reference.message
-    [label] = [d for d in diagnostics if d.rule == "render-docx-section-label"]
-    # what Word draws is not stated as if it were different from the renderer's: it is the same text, from another counter
-    assert "holds the number of a heading level that the document skips" in label.message
-    assert "another unit" in label.message and "only as long as that counter" in label.message
-    assert label.message.endswith(" 2 more places do the same.")  # the three paragraphs, one finding
-
-
 def test_a_level_nothing_counted_before_a_deeper_item_is_read_higher_by_libreoffice_and_the_plan_says_so() -> None:
     # c is an ordered item (another list), d nested in it is on the enumerated list's level 4 with the level 3 above it
     # never numbered there; e and f are the first items of that level 3: 1 and 2 in Word, 2 and 3 in LibreOffice
@@ -2443,7 +2256,7 @@ def test_the_labels_of_the_lists_of_one_chain_that_lose_counters_are_one_finding
 
 def test_every_reference_that_carries_the_counters_of_other_units_is_one_finding_whatever_its_shape() -> None:
     levels = [{"counter": "decimal", "label": "{section}.{n}", "ref": "{n}"}]
-    body = "# A\n\n- x {#x}\n\n## B\n\n- y {#y}\n\nSee {{ref: x}} {{ref: y}}.\n"
+    body = "# A\n\n- x {#x}\n\n# B\n\n## C\n\n- y {#y}\n\nSee {{ref: x}} {{ref: y}}.\n"
     _, plan, diagnostics = planned(body, overrides={"enumeration.levels": levels})
     found = [d for d in diagnostics if d.rule == "render-docx-reference"]
     assert len(found) == 1 and found[0].message.endswith(" 1 more cross-reference fails in the same way.")
@@ -2584,6 +2397,7 @@ def test_definitions_and_attachments_have_bookmarks_too() -> None:
     plan, _ = plan_docx(result.tree)
     assert {a: n for a, n in plan.anchors.items() if not n.startswith("ld_")} == {
         "def:agreement": "lddef_agreement", "def:services": "lddef_services", "def:business-day": "lddef_business_day",
+        "def:clients": "lddef_clients",
         "schedule-a": "ldatt_schedule_a", "exhibit-1": "ldatt_exhibit_1", "ld:attachments": "_LdAttachments"}
     assert plan.anchors["services"] == "ld_services" and plan.anchors["delay-cause"] == "ld_delay_cause"
     assert all(plan.units[unit.unit].bookmarks == (plan.anchors[unit.anchor],)
@@ -2674,7 +2488,7 @@ def with_anchors(source: str) -> str:
     """*source* with an anchor on every heading, item, quoted item and plain paragraph the random documents hold."""
     out, count = [], 0
     for line in source.splitlines():
-        if re.match(r"^\s*(#+ Heading|[-]|\d+\.) ", line) or line == "A paragraph." or re.match(r"^\s*> - ", line):
+        if re.match(r"^\s*(#+ Heading|[-]|\d+\.) ", line) or line == "A paragraph." or re.match(r"^\s*> (?:-|\d\.) ", line):
             count += 1
             line += f" {{#a{count}}}"
         out.append(line)
@@ -2724,7 +2538,7 @@ def assert_references_as_resolved(result, plan, diagnostics) -> None:  # noqa: A
     templates = [f.ref for f in (*tree.formats.headings, *tree.formats.enumerated, tree.formats.renumber,
                                  tree.formats.paragraphs) if f is not None]
     delimiters_only = not any(c.isalnum() for t in templates for c in re.sub(r"\{(n|path|section)\}", "", t))
-    # The one counter a cover may write as text is that of a heading level the document skips (a Core error), which no
+    # The one counter a cover may write as text is that of a heading level the document skips (an Error), which no
     # unit holds, and the plan says which it wrote.
     skipping = any("skipped-level" in u.cause for u in plan.units.values())
     needing_a_finding = 0
@@ -2827,3 +2641,9 @@ def test_the_random_documents_reach_every_kind_of_cover() -> None:
                 switches += any(isinstance(s, FieldSeg) and s.suppress_text for s in reference.segments)
     assert {"F", "FF", "FFF", "FFFF", "FLF", "FLFL", "FLFLF"} <= shapes
     assert inexact > 0 and switches > 0
+
+
+def test_a_percent_in_item_formats_that_are_not_used_is_no_style_error() -> None:
+    unused = {"enumeration.enabled": False, "enumeration.levels": [{"counter": "decimal", "label": "%{n}", "ref": "({n})"}]}
+    assert docx_style_errors(load_style(overrides=unused)) == []
+    assert docx_style_errors(load_style(overrides={**unused, "enumeration.ordered": "enumerate"}))

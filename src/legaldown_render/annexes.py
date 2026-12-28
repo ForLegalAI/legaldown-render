@@ -1,143 +1,171 @@
-"""The LegalDown attachment files of a document: read, checked, and put in one numbering and one namespace with it
+"""The LegalDown attachment files of a document: which of them are read, and what the renderer needs of each
 (§12.4, §13.8, docs/decisions/0009).
 
 The renderer opens no file. A caller gives ``RenderOptions.resolve``, a function from the path an attachment declares to
-its text; without one an attachment is drawn as a placeholder, as at the Rendering level (§17.3).
+its text; an attachment that is not read shows its title and a marker (§17.2).
 
-Everything here is worked out with the validator's public API. Three questions need the document and its annexes
-together, and the validator's index answers them for the body alone:
-
-* the **identifiers** its headings get: an automatic one yields to any explicit anchor and to an earlier heading,
-  in whichever file that is (§5.5);
-* the **anchors and conditions** of a paragraph or an item that stands before an annex's first heading;
-* the **numbers** of an annex's sections.
-
-The first is read from a *combined document* of their headings (:func:`_combine`), in which every annex is a section headed
-by its attachment; the others from the annex alone, under the document's metadata. Nothing else is taken from these
-validations: what is wrong with the files is reported by the one validation of the document itself, which names each
-finding's own file and line.
+The document and its attachment files are one to the validator (the *combined document*, §12.2): its index holds the
+sections of all of them, with their identifiers (§5.5) and their numbers, which begin again in every attachment (§13.8).
+What it does not hold is where the anchors and conditions in the text of an attachment file are: those are asked of the
+file alone, with the questions of the document (:func:`_markers`).
 """
 from __future__ import annotations
 
 import posixpath
+import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-from hashlib import sha256
 
 import yaml
-from legaldown import (
-    Attachment,
-    Block,
-    Diagnostic,
-    Document,
-    LoadFile,
-    Metadata,
-    PlacedMarker,
-    Section,
-    ValidationResult,
-    is_template,
-    parse,
-    validate,
-)
+from legaldown import Diagnostic, Document, LoadFile, PlacedMarker, ValidationResult, parse, validate
 from legaldown.files import loader_identity
-from legaldown.grammar import LEGALDOWN_EXTENSIONS, parse_condition
+from legaldown.grammar import is_legaldown
+from legaldown.syntax import scan
 
-from .build import normalize_source
+from .build import normalize_source, placed_markers
 from .diagnostics import key_line
 from .urls import file_reference_problem, printable
 
-#: The most annex text read in one render, in characters, a file counted once for every attachment that declares it: a
-#: short document can name one long file any number of times. Far beyond any real contract.
+#: The most annex text read in one render, in characters: a short document can name long files. Far beyond any real
+#: contract.
 MAX_ANNEX_TEXT = 5_000_000
 
-#: The same in lines. The validator checks references across no more than 50,000 blocks and 200,000 lines of attachment
-#: files: a file it left out would be drawn while every reference into it is reported as broken. A block has a line of
-#: its own, so what is within this is within both.
+#: The same in lines.
 MAX_ANNEX_LINES = 50_000
 
-#: What makes a file no annex (§12.4, §15.3): it is reported by the validator, once, and by the other name where the
-#: document includes the file too. It is not drawn.
-_NO_ANNEX = frozenset({"attachment-has-frontmatter", "attachment-has-h1", "include-has-frontmatter", "include-has-h1",
-                       "template-fragment-invalid"})
+
+#: A LegalDown document of which a file is not read (see ``AnnexReader.amended``).
+_UNREAD = "---\ntitle: T\n---\n\n{{include: unread}}\n"
+
+_FILE_RULES = frozenset({"amends-file-missing", "attachment-file-missing", "image-file-missing"})
+_MISSING_RE = re.compile(r"'(.*)' does not exist\Z", re.DOTALL)
 
 
 class AnnexReader:
-    """The reader the validator and the assembler are given: *resolve*, asked for the files *document* declares as
-    attachments and for no other, once each.
+    """The reader the validator and the assembler are given: *resolve*, asked for the LegalDown files *document* declares
+    as attachments and for no other, once each; without a *resolve*, no file is looked for.
 
-    They would also ask for its includes and for the document it amends, which the renderer does not process (§17.5): a
-    reference into an included fragment would then be valid to the validator and broken in the output. Those are
-    answered as files that are not there; :meth:`own` drops what the validator says of it, since the renderer
-    reports each include itself (``render-not-processed``).
+    They would also ask for its includes, the document it amends, its translations and its images, none of which the
+    renderer processes: a reference into an included file would then be valid to the validator and broken in the
+    output. Those are answered as files nobody looked for (:meth:`find`), so that the validator says itself, once, what
+    it did not check (``check-not-performed``, §17.2).
 
-    A file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES` is answered as
-    not there too, so that the validator, which works through every declaration, is not given it either; it is in
-    :attr:`excess`. So is, without asking for it, a path that leaves the document's directory or is not relative as
-    the renderer reads paths, which is more strictly than the validator does: ``.. `` is ``..`` on Windows."""
+    So is a file that would take the text of the annexes past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES`, and,
+    without asking for it, a path that leaves the document's directory or is not relative as the renderer reads paths,
+    which is more strictly than the validator does: ``.. `` is ``..`` on Windows."""
 
-    def __init__(self, resolve: LoadFile, document: Document) -> None:
+    def __init__(self, resolve: LoadFile | None, document: Document, *, assembling: bool = False) -> None:
         self._resolve = resolve
-        self._declared = Counter(path for a in document.metadata.attachments if (path := annex_path(a.file)))
+        self.document = document
+        self._declared = Counter(annex_path(a.file) for a in document.metadata.attachments if is_legaldown(a.file))
         self._size = self._lines = 0
+        #: The paths of the files past the limits.
         self.excess: set[str] = set()
         #: The text of each file that was asked for, None for one that is not there.
         self.texts: dict[str, str | None] = {}
+        #: The files of which the validator was told that they are not there.
+        self.missing: set[str] = set()
+        #: Where *assembling*, the LegalDown document that *document* amends, "" for none. The check of the assembled document
+        #: in legaldown 0.7.0 takes one that is not looked for to be missing, an Error. So the assembler is given one that
+        #: declares nothing and itself has a file that is not read, for which the terms stay unchecked just the same.
+        self.amended = ""
+        amends = document.metadata.amends
+        if assembling and amends is not None and is_legaldown(amends.file):
+            path = annex_path(amends.file)
+            if path not in {*self._declared, *_included(document), *map(annex_path, document.metadata.translations.values())}:
+                self.amended = path
 
     def __call__(self, path: str) -> str | None:
-        if path not in self._declared:
+        if path and path == self.amended:
+            return _UNREAD
+        if not self._may_ask(path):
             return None
         if path not in self.texts:
-            text = self._resolve(path) if self._within_directory(path) else None
+            text = self._resolve(path) if self._resolve else None
             if text is not None and not isinstance(text, str):
                 raise TypeError(f"resolve must return the text of the file or None, not {type(text).__name__}")
             self.texts[path] = None if text is None else self._within(path, text)
         return self.texts[path]
 
+    def read(self) -> None:
+        """Ask for every file now, in the order the attachments are declared."""
+        for path in self._declared:
+            self(path)
+
+    def find(self, path: str) -> str:
+        """What the validator is told of the file at *path*: ``there``, ``missing``, or ``outside`` for one that is not
+        looked for."""
+        if path and path == self.amended:
+            return "there"
+        if not self._may_ask(path):
+            return "outside"
+        if self(path) is not None:
+            return "there"
+        if path in self.excess:
+            return "outside"
+        self.missing.add(path)
+        return "missing"
+
     def identify(self, path: str) -> str | None:
         """Which file is read for *path*, when the caller's reader can say (``file_loader``'s can): the validator and the
         assembler refuse one file declared by two paths, as a symbolic link makes it."""
-        return loader_identity(self._resolve, path) if path in self._declared and self._within_directory(path) else None
+        return loader_identity(self._resolve, path) if self._resolve is not None and self._may_ask(path) else None
 
-    @staticmethod
-    def _within_directory(path: str) -> bool:
+    def _may_ask(self, path: str) -> bool:
         # Percent-encoded too: a reader that makes a URL of the path decodes it.
-        return all(file_reference_problem(path, base=".", url=url) is None for url in (False, True))
+        return self._resolve is not None and path in self._declared and all(
+            file_reference_problem(path, base=".", url=url) is None for url in (False, True))
 
     def _within(self, path: str, text: str) -> str | None:
         """The *text* of the file at *path*, normalized as the document is, so that the lines the validator names are the
         renderer's; None past the limits."""
-        times = self._declared[path]
-        size = self._size + len(text) * times
+        size = self._size + len(text)
         if size <= MAX_ANNEX_TEXT:
             text = normalize_source(text)
-            lines = self._lines + (text.count("\n") + 1) * times
+            lines = self._lines + text.count("\n") + 1
             if lines <= MAX_ANNEX_LINES:
                 self._size, self._lines = size, lines
                 return text
         self.excess.add(path)
         return None
 
-    @staticmethod
-    def own(diagnostics: Iterable[Diagnostic]) -> list[Diagnostic]:
-        """*diagnostics* without those about includes, which were not asked for."""
-        return [d for d in diagnostics if d.rule != "include-file-missing"]
+
+def without_unasked(result: ValidationResult, reader: AnnexReader) -> ValidationResult:
+    """*result* without the Errors that a file does not exist which *reader* was not asked for: legaldown 0.7.0 takes
+    ``./plan:v2.png``, whose normalized form begins as a URI does, to be missing. The one finding that names the files not
+    looked for (``check-not-performed``, §17.2) names it instead."""
+    found: list[Diagnostic] = []
+    names: list[tuple[str, Diagnostic]] = []
+    for d in result.diagnostics:
+        quoted = _MISSING_RE.search(d.message) if d.rule in _FILE_RULES else None
+        if quoted is None or d.rule != "image-file-missing" and annex_path(quoted.group(1)) in reader.missing:
+            found.append(d)
+        elif not is_legaldown(quoted.group(1)):  # (such a file is named already, as one that is not read)
+            names.append((quoted.group(1), d))
+    if len(found) == len(result.diagnostics):
+        return result
+    if names:
+        listed = ", ".join(dict.fromkeys(name for name, _ in names))
+        at = next((i for i, d in enumerate(found) if d.rule == "check-not-performed"), None)
+        if at is None:
+            first = names[0][1]
+            found.insert(0, replace(first, rule="check-not-performed", level="info", message=f"not looked for: {listed}"))
+        else:
+            separator = ", " if "not looked for: " in found[at].message else "; not looked for: "
+            found[at] = replace(found[at], message=found[at].message + separator + listed)
+    return replace(result, diagnostics=found)
 
 
 def annex_path(file: str) -> str:
     """*file*, as an attachment declares it, as a reader is asked for it: relative to the document, normalized."""
-    return posixpath.normpath(file.strip()) if file.strip() else ""
+    return posixpath.normpath(file) if file else ""
 
 
-def shown(attachment: Attachment, path: str) -> str:
-    """*attachment* and the *path* of its file, for a message."""
-    return f"Attachment '{printable(attachment.id)}' file '{printable(path)}'"
-
-
-def excess(name: str) -> str:
-    """What is said of *name* (:func:`shown`), a file past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES`."""
-    return (f"{name} is not rendered: with it the attachments would hold more than {MAX_ANNEX_TEXT} characters or "
-            f"{MAX_ANNEX_LINES} lines together.")
+def excess(attachment_id: str, path: str) -> str:
+    """What is said of the file at *path*, which is past :data:`MAX_ANNEX_TEXT` or :data:`MAX_ANNEX_LINES`."""
+    return (f"the file '{printable(path)}' of the attachment '{printable(attachment_id)}' is not read: with it the "
+            f"attachments would hold more than {MAX_ANNEX_TEXT} characters or {MAX_ANNEX_LINES} lines together")
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,174 +182,72 @@ class Annex:
 
 @dataclass(frozen=True, slots=True)
 class Annexes:
-    """The annexes of a document, by the index of their attachment."""
+    """The LegalDown attachments of a document, by the index of the attachment."""
 
     drawn: dict[int, Annex] = field(default_factory=dict)
-    #: The attachments whose file was asked for and cannot be drawn, with its path: each shows a marker (§17.5).
-    refused: dict[int, str] = field(default_factory=dict)
-    #: The identifiers of the document's own sections, where an annex may change them (§5.5); None without one.
-    body_identifiers: tuple[str, ...] | None = None
+    #: Those whose file is not in the output, with its path as declared: each shows a marker (§17.2).
+    unread: dict[int, str] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
 
     @property
     def paths(self) -> list[str]:
-        return list(dict.fromkeys(annex.path for _, annex in sorted(self.drawn.items())))
+        return [annex.path for _, annex in sorted(self.drawn.items())]
 
 
 def read_annexes(document: Document, result: ValidationResult, reader: AnnexReader) -> Annexes:
-    """The annexes of *document*, which *result* is the validation of with *reader*. What the validator asked the
-    reader for is what it takes for an annex (a LegalDown file within the document's directory); any other attachment
-    is a placeholder. One that is asked for and not drawn is an Error: a part of the document is missing from the
-    output."""
-    unusable = {d.file for d in result.diagnostics if d.rule in _NO_ANNEX}
+    """The annexes of *document*, which *result* is the validation of with *reader*. A file is
+    drawn where the validator read it as an attachment, once (``fragment-repeated``, §12.2)."""
     drawn: dict[int, Annex] = {}
-    refused: dict[int, str] = {}
+    unread: dict[int, str] = {}
     diagnostics: list[Diagnostic] = []
-    parsed: dict[str, Document | None] = {}
-    read = {identity: path for path in reader.texts if (identity := reader.identify(path))}
-
-    def report(rule: str, level: str, message: str, index: int) -> None:
-        diagnostics.append(Diagnostic(rule=rule, level=level, message=message, file=document.filename,
-                                      line=key_line(document, "attachments", index, "file")))
-
+    repeated = [d for d in result.diagnostics if d.rule == "fragment-repeated"]
+    declared = Counter((key_line(document, "attachments", index, "file"), attachment.file)
+                       for index, attachment in enumerate(document.metadata.attachments))
+    included = {reader.identify(path) or path for path in _included(document)}
+    used: set[str] = set()
     for index, attachment in enumerate(document.metadata.attachments):
+        if not is_legaldown(attachment.file):
+            continue
         path = annex_path(attachment.file)
-        if path not in reader.texts:
-            if path and path == document.filename and path.endswith(LEGALDOWN_EXTENSIONS):
-                # The validator does not ask for it, and does not say so as an Error.
-                refused[index] = path
-                report("render-not-processed", "error",
-                       f"{shown(attachment, path)} is the document itself and is not rendered in it.", index)
-            elif path.endswith(LEGALDOWN_EXTENSIONS) and (same := read.get(reader.identify(path) or "")) is not None:
-                # Nor for a file it has by another path, which is an Error of its own.
-                refused[index] = path
-                report("render-not-processed", "error",
-                       f"{shown(attachment, path)} is the file '{printable(same)}' and is not rendered again.", index)
-            elif path.lower().endswith(LEGALDOWN_EXTENSIONS) and file_reference_problem(attachment.file, base=".") is None:
-                # Nor for a name it reads as another kind of path (a colon, a backslash) or file (capitals).
-                refused[index] = path
-                report("render-not-processed", "error", f"{shown(attachment, path)} is not read and is not rendered: "
-                       "a file is named with '/' between directories, without ':', and its extension in lower case.",
-                       index)
+        line = key_line(document, "attachments", index, "file")
+        text = reader(path)
+        identity = reader.identify(path) or path
+        # (A finding names the line and the file, so of two attachments on one line it may mean the second.)
+        reported = any(d.line == line and f"'{attachment.file}'" in d.message for d in repeated)
+        again = identity in used or reported and (identity in included or declared[line, attachment.file] == 1)
+        used.add(identity)
+        if text is None or again:
+            unread[index] = attachment.file
+            if path in reader.excess:
+                diagnostics.append(Diagnostic(rule="render-attachment-limit", level="error", line=line,
+                                              message=excess(attachment.id, path), file=document.filename))
             continue
-        text = reader.texts[path]
-        name = shown(attachment, path)
-        if path in reader.excess:
-            refused[index] = path
-            report("render-not-processed", "error", excess(name), index)
-            continue
-        if text is None:
-            refused[index] = path
-            report("attachment-file-missing", "error", f"{name} does not exist or cannot be read (§16.10).", index)
-            continue
-        if path in unusable:
-            refused[index] = path
-            report("render-not-processed", "error", f"{name} is not a LegalDown attachment file (§12.4) and is not "
-                                                      "rendered.", index)
-            continue
-        if path not in parsed:
-            try:
-                parsed[path] = parse(text, filename=path)
-            except (ValueError, yaml.YAMLError):
-                parsed[path] = None
-        annex = parsed[path]
-        if annex is None:
-            refused[index] = path
-            report("render-not-processed", "error", f"{name} cannot be parsed and is not rendered.", index)
-            continue
-        drawn[index] = Annex(path, annex)
-    if not drawn:
-        return Annexes(refused=refused, diagnostics=diagnostics)
-    placed, body = _combine(document, result, drawn, reader)
-    return Annexes(placed, refused, body, diagnostics)
+        annex = parse(text, filename=path, on_frontmatter_error="keep")
+        sections = [section for section in result.index.sections if section.file == path]
+        drawn[index] = Annex(path, annex, tuple(section.identifier for section in sections),
+                             tuple(section.number for section in sections),
+                             _markers(annex, text, document, result.index.is_template))
+    return Annexes(drawn, unread, diagnostics)
 
 
-def undecided(document: Document, annexes: Annexes, reader: AnnexReader) -> list[Diagnostic]:
-    """An Error for each attachment of an assembled *document* that still holds a condition. The assembler takes what
-    stands before a file's first heading for a preamble, where only a paragraph's own condition counts (§5.7), and leaves
-    the others as they are: what the answers exclude would be in the contract, whether they are conditions there, under a
-    heading of the document, or text."""
-    return [Diagnostic(rule="render-not-processed", level="error", file=document.filename,
-                       line=key_line(document, "attachments", index, "file"),
-                       message=f"{shown(document.metadata.attachments[index], annex.path)} is not assembled: "
-                               f"'{printable(left.source)}' stands before its first heading, where the answers do not "
-                               "decide it. Put a heading above it.")
-            for index, annex in sorted(annexes.drawn.items())
-            if (left := next((marker for marker in _markers(annex, reader, headed=True, template=True)
-                              if marker.condition), None)) is not None]
+def _included(document: Document) -> Iterator[str]:
+    """The paths that the ``{{include:}}`` directives of *document* name, as a reader is asked for them."""
+    for blocks in (document.preamble, *(section.blocks for section in document.sections)):
+        for block in blocks:
+            if block.kind == "paragraph" and "{{include:" in block.text:
+                yield from (annex_path(directive.positional) for directive in scan(block.text).directives
+                            if directive.name == "include" and directive.positional)
 
 
-def _combine(document: Document, result: ValidationResult, drawn: dict[int, Annex], reader: AnnexReader
-             ) -> tuple[dict[int, Annex], tuple[str, ...]]:
-    """*drawn* with the identifiers, markers and numbers of each annex, and the identifiers of the document's own
-    sections among them. *result* is the validation of the document.
-
-    The combined document is the document's sections, then for each annex a section headed by its attachment (the
-    attachment's ``when``) and under it the annex's sections: so an annex is present when its attachment is. The
-    attachments stay declared, since their ids are anchors too (§5.6). It holds no text, only the anchors that are in
-    the text: a document that was not parsed is written out to be validated, which takes time that grows with the
-    square of a long paragraph.
-
-    To the validator an annex simply follows the document's text, so its opening is part of the section above it, whose
-    paragraphs may hold an anchor (§5.7); with no heading anywhere above, it is the document's preamble, which holds none
-    (§4.4). It is read so here too, so that a reference the validator finds broken is broken in the output."""
-    attachments = document.metadata.attachments
-    template = result.index.is_template or any(is_template(annex.document) for annex in drawn.values())
-    # Its section is at level 1 whatever level the document begins at, and its shallowest heading at level 2, so that none
-    # of its own is deeper than it was written: past level 5 the validator would lose what it is inside.
-    sections = [replace(section, blocks=[]) for section in document.sections]
-    anchors = {marker.identifier for marker in result.index.placed_markers}
-    # The section of an attachment needs an id: without any, the validator would make one of the title, and take it from a
-    # heading, as that of the attachment would be taken from a heading with the same (an Error). This one is of the text
-    # of every heading, so that none of them has it.
-    headings = (f"{section.title}\0{section.identifier}" for one in (document, *(a.document for a in drawn.values()))
-                for section in one.sections)
-    unused = "a" + sha256("\0".join(headings).encode("utf-8", "surrogatepass")).hexdigest()
-    headed = bool(document.sections)
-    #: By file, and by whether a heading stands anywhere above it.
-    read: dict[tuple[str, bool], tuple[PlacedMarker, ...]] = {}
-    numbers: dict[str, tuple[str, ...]] = {}
-    firsts: dict[int, int] = {}
-    out: dict[int, Annex] = {}
-    for index, annex in sorted(drawn.items()):
-        if annex.path not in numbers:
-            own = replace(annex.document, metadata=_numbering(document, annex.document), path=None)
-            numbers[annex.path] = tuple(section.number for section in validate(own).index.sections)
-        if (annex.path, headed) not in read:
-            read[annex.path, headed] = _markers(annex, reader, headed=headed, template=template)
-        out[index] = replace(annex, numbers=numbers[annex.path], markers=read[annex.path, headed])
-        anchors |= {marker.identifier for marker in out[index].markers}
-        sections.append(Section(level=1, title=attachments[index].title, identifier=f"{unused}-{index}",
-                                condition=attachments[index].when))
-        headed = headed or bool(annex.document.sections)
-        firsts[index] = len(sections)
-        shift = 2 - min((section.level for section in annex.document.sections), default=2)
-        sections += [replace(section, level=section.level + shift, blocks=[]) for section in annex.document.sections]
-    sections.append(Section(level=1, title="Anchors", identifier=f"{unused}-anchors",
-                            blocks=[Block(kind="paragraph", text=f"x {{#{anchor}}}") for anchor in sorted(anchors - {""})]))
-    index_of = validate(replace(document, preamble=[], sections=sections, path=None)).index
-    identifiers = tuple(section.identifier for section in index_of.sections)
-    for index, first in firsts.items():
-        out[index] = replace(out[index], identifiers=identifiers[first:first + len(out[index].document.sections)])
-    return out, identifiers[:len(document.sections)]
-
-
-def _markers(annex: Annex, reader: AnnexReader, *, headed: bool, template: bool) -> tuple[PlacedMarker, ...]:
-    """The markers of *annex*, in a *template* or not; *headed*, its opening is text of a section."""
-    file = annex.document
-    under = headed and bool(file.preamble)
-    if under:
-        file = parse(f"# Heading\n\n{reader.texts[annex.path]}")
-    markers = validate(replace(file, path=None), fragment=True, fragment_kind="attachment", template=template
-                       ).index.placed_markers
-    return tuple(replace(marker, section=marker.section - 1 if marker.section else None) for marker in markers
-                 ) if under else tuple(markers)
-
-
-def _numbering(document: Document, annex: Document) -> Metadata:
-    """What the numbers of *annex* depend on in the frontmatter of *document*: the questions its headings' conditions name,
-    since alternatives share a number (§15.8). The rest would be gone through again for every file."""
+def _markers(annex: Document, text: str, document: Document, template: bool) -> tuple[PlacedMarker, ...]:
+    """The markers that apply in the body of *annex*, whose text is *text*. A condition applies where it names a question,
+    which *document* declares (§T3): in a *template* the file is read under its questions."""
+    file = annex
     questions = document.metadata.questions
-    named = {parsed.question for section in annex.sections if (parsed := parse_condition(section.condition or ""))}
-    return Metadata(questions={name: question for name, question in questions.items() if name in named}
-                    if isinstance(questions, dict) else None)
+    if template and isinstance(questions, dict):
+        front = yaml.safe_dump({"questions": questions}, allow_unicode=True, default_flow_style=False, width=10**9)
+        asked = parse(f"---\n{front}---\n{text}", on_frontmatter_error="keep")
+        # (Not where the file has a frontmatter of its own, an Error: its body would be another one.)
+        if asked.preamble == annex.preamble and asked.sections == annex.sections:
+            file = asked
+    return placed_markers(file, validate(file, fragment=True, fragment_kind="attachment", template=template), anchors=True)

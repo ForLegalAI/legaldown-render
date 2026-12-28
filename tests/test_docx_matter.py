@@ -39,7 +39,7 @@ from legaldown_render.writers import DocxWriter
 W = f"{{{W_NS}}}"
 
 FRONT = """---
-legaldown: '0.2'
+legaldown: '0.3'
 title: Master Agreement
 subtitle: Every part of the matter
 version: '2.1'
@@ -52,36 +52,33 @@ questions:
     choices:
       courts: State courts
       arbitration: Arbitration
-sides:
-  - name: sellers
-    label: Seller
-    parties:
-      - name: acme
-        type: legal_entity
-        legal_name: Acme Corporation
-        identification_number: CZ-123
-        address: 1 Main Street
-        representatives:
-          - name: John Smith
-            title: Chief Executive Officer
-          - name: Jane Roe
-            title: Director
-  - name: buyers
-    label: Buyer
-    parties:
-      - name: beta
-        type: legal_entity
-        legal_name: Beta Industries Inc.
-      - name: gamma
-        type: legal_entity
-        legal_name: Gamma Ltd.
-        representatives:
-          - name: Pat Doe
-            title: Proxy
+parties:
+  - id: acme
+    side: Seller
+    type: legal_entity
+    legal_name: Acme Corporation
+    identification_number: CZ-123
+    address: 1 Main Street
+    representatives:
+      - name: John Smith
+        title: Chief Executive Officer
+      - name: Jane Roe
+        title: Director
+  - id: beta
+    side: Buyer
+    type: legal_entity
+    legal_name: Beta Industries Inc.
+  - id: gamma
+    side: Buyer
+    type: legal_entity
+    legal_name: Gamma Ltd.
+    representatives:
+      - name: Pat Doe
+        title: Proxy
 attachments:
   - id: schedule-a
     title: "Schedule A: Services"
-    file: files/services.lgd
+    file: files/services.pdf
   - id: price-list
     title: Price List
     when: forum:courts
@@ -111,6 +108,10 @@ Net 30.
 
 Interest applies.
 """
+
+
+#: The header rows a style can show; none of the bundled styles shows one.
+BOTH_ROWS = {"title_block.effective_date": True, "title_block.version": True}
 
 
 def docx(source: str = FRONT, **settings: Any) -> bytes:
@@ -164,7 +165,7 @@ def contents_style(**overrides: Any) -> dict[str, Any]:
 
 
 def test_the_matter_is_written_in_the_order_the_html_shows_it() -> None:
-    data = docx(**contents_style())
+    data = docx(**contents_style(**BOTH_ROWS))
     styles = [style_of(c) if c.tag == f"{W}p" else "table" for c in body(data) if c.tag != f"{W}sectPr"]
     order = [name for name in styles if name in ("Title", "Subtitle", "table", "PartySide", "ContentsHeading", "TOC1",
                                                  "Heading1", "AttachmentsHeading", "AttachmentTitle",
@@ -183,11 +184,10 @@ def test_the_matter_is_written_in_the_order_the_html_shows_it() -> None:
 
 
 def test_the_header_rows_are_a_borderless_table_of_label_and_value() -> None:
-    data = docx()
+    data = docx(overrides=BOTH_ROWS)
     header = tables(data)[0]
     rows = [[text_of(cell) for cell in row.iter(f"{W}tc")] for row in header.iter(f"{W}tr")]
-    assert rows == [["Effective date", "March 4, 2026"], ["Version", "2.1"]] or rows[0] == ["Effective date",
-                                                                                              "March 4, 2026"]
+    assert rows == [["Effective date", "March 4, 2026"], ["Version", "2.1"]]
     assert header.find(f"{W}tblPr/{W}tblBorders") is None and header.find(f"{W}tblPr/{W}tblStyle") is None
     label = header.find(f"{W}tr/{W}tc/{W}p/{W}r/{W}rPr/{W}rStyle")
     assert label is not None and label.get(f"{W}val") == "TitleBlockLabel"
@@ -195,18 +195,19 @@ def test_the_header_rows_are_a_borderless_table_of_label_and_value() -> None:
 
 def test_the_parties_follow_their_side_with_their_details() -> None:
     data = docx()
+    assert not any("March 4, 2026" in text_of(p) for p in document_xml(data).iter(f"{W}p"))  # no header row by default
     sides = [text_of(p) for p in paragraphs(data, "PartySide")]
     assert sides == ["Seller", "Buyer"]
     assert [text_of(p) for p in paragraphs(data, "PartyName")] == ["Acme Corporation", "Beta Industries Inc.",
                                                                   "Gamma Ltd."]
-    details = tables(data)[1]
+    details = tables(data)[0]
     rows = [[text_of(cell) for cell in row.iter(f"{W}tc")] for row in details.iter(f"{W}tr")]
     assert ["Identification No.", "CZ-123"] in rows and ["Address", "1 Main Street"] in rows
     assert any(row[0] == "Represented by" and "John Smith" in row[1] for row in rows)
 
 
 def test_no_header_rows_no_parties_means_no_table() -> None:
-    data = docx("---\ntitle: T\n---\n# A\n", overrides={"title_block.effective_date": False})
+    data = docx("---\ntitle: T\n---\n# A\n", overrides=BOTH_ROWS)
     assert tables(data) == []
 
 
@@ -215,15 +216,17 @@ def test_the_style_can_hide_the_parties() -> None:
     assert paragraphs(data, "PartySide") == []
 
 
-def test_version_and_date_are_the_rows_the_title_block_shows() -> None:
-    data = docx(overrides={"title_block.version": True})
-    rows = [[text_of(cell) for cell in row.iter(f"{W}tc")] for row in tables(data)[0].iter(f"{W}tr")]
-    assert rows == [["Effective date", "March 4, 2026"], ["Version", "2.1"]]
+@pytest.mark.parametrize(("setting", "row"), [
+    ("title_block.effective_date", ["Effective date", "March 4, 2026"]), ("title_block.version", ["Version", "2.1"])])
+def test_version_and_date_are_the_rows_the_style_shows(setting: str, row: list[str]) -> None:
+    data = docx(overrides={setting: True})
+    rows = [[text_of(cell) for cell in found.iter(f"{W}tc")] for found in tables(data)[0].iter(f"{W}tr")]
+    assert rows == [row]
 
 
 def test_two_tables_in_a_row_are_kept_apart() -> None:
     source = "---\ntitle: T\neffective_date: 2026-01-02\n---\n\n| a | b |\n|---|---|\n| c | d |\n"
-    elements = [c for c in body(docx(source)) if c.tag != f"{W}sectPr"]
+    elements = [c for c in body(docx(source, overrides={"title_block.effective_date": True})) if c.tag != f"{W}sectPr"]
     tags = [c.tag.removeprefix(W) for c in elements]
     assert tags[:5] == ["p", "tbl", "p", "tbl", "p"]
 
@@ -466,7 +469,7 @@ def test_the_attachments_are_a_heading_and_titles_with_their_files_and_condition
     assert text_of(heading) == "Attachments"
     titles = [text_of(p) for p in paragraphs(data, "AttachmentTitle")]
     assert titles == ["Schedule A: Services", "Price List Only if: forum:courts", "Terms"]
-    assert [text_of(p) for p in paragraphs(data, "AttachmentFile")] == ["File: files/services.lgd"]
+    assert [text_of(p) for p in paragraphs(data, "AttachmentFile")] == ["services.pdf"]
     label = [r for p in paragraphs(data, "AttachmentTitle") for r in p.iter(f"{W}r")
              if r.find(f"{W}rPr/{W}rStyle") is not None]
     assert [text_of(r) for r in label] == ["Only if: forum:courts"]
@@ -563,7 +566,7 @@ def test_attachments_without_a_usable_id_are_still_written_and_listed(which: str
     """Attachments with no id, or an id another attachment or a heading has (validator Errors: the document still
     renders), have no anchor of their own: the contents lists each by position, and no bookmark is written twice."""
     yaml, count = BAD_ATTACHMENTS[which]
-    source = ("---\nlegaldown: '0.2'\ntitle: T\nattachments:\n" + yaml
+    source = ("---\nlegaldown: '0.3'\ntitle: T\nattachments:\n" + yaml
               + "---\n\n# A {#a}\n\nSee {{attach: x}}.\n")
     result = render(source, format="docx", overrides={"contents.enabled": True, **overrides})
     assert result.binary is not None
@@ -643,15 +646,16 @@ def test_the_signatures_stay_together() -> None:
 
 
 def test_one_party_is_one_cell() -> None:
-    source = ("---\nlegaldown: '0.2'\ntitle: T\nsides:\n  - name: a\n    parties:\n      - name: p\n        type: legal_entity\n"
-              "        legal_name: Only One\n---\n\n# A\n")
+    source = ("---\nlegaldown: '0.3'\ntitle: T\nparties:\n  - id: p\n    side: Seller\n    type: legal_entity\n"
+              "    legal_name: Only One\n---\n\n# A\n")
     table = signature_table(docx(source))
     assert [len(r.findall(f"{W}tc")) for r in table.findall(f"{W}tr")] == [1]
 
 
 def test_no_signatures_when_the_style_or_the_document_says_so() -> None:
     assert paragraphs(docx(overrides={"signatures.enabled": False}), "SignatureSide") == []
-    off = FRONT.replace("language: en\n", "language: en\ninclude_signatures: false\n", 1)
+    off = re.sub(r"(    side: .*\n)", r"\1    signs: false\n", FRONT)
+    assert off.count("signs: false") == 3
     assert paragraphs(docx(off), "SignatureSide") == []
 
 
@@ -683,14 +687,14 @@ def test_a_docx_render_reports_what_the_text_render_reports() -> None:
 
 def hostile_document(rnd: random.Random) -> str:
     def party(index: int) -> dict[str, Any]:
-        return {"name": f"p{index}", "type": "legal_entity", "legal_name": soup(rnd, 12) + "x",
+        return {"id": f"p{index}", "type": "legal_entity", "legal_name": soup(rnd, 12) + "x",
                 "address": soup(rnd, 10),
                 "representatives": [{"name": soup(rnd, 8) + "n", "title": soup(rnd, 8)} for _ in range(rnd.randint(0, 2))]}
 
-    front = {"legaldown": "0.2", "title": soup(rnd, 20), "subtitle": soup(rnd, 20), "version": soup(rnd, 6),
+    front = {"legaldown": "0.3", "title": soup(rnd, 20), "subtitle": soup(rnd, 20), "version": soup(rnd, 6),
              "effective_date": "2026-01-02",
-             "sides": [{"name": f"s{i}", "label": soup(rnd, 8) + "l", "parties": [party(i * 3 + j) for j in range(2)]}
-                       for i in range(2)],
+             "parties": [{**party(i * 3 + j), "side": side} for i, side in enumerate((soup(rnd, 8) + "l", soup(rnd, 8) + "r"))
+                         for j in range(2)],
              "attachments": [{"id": f"a{i}", "title": soup(rnd, 15) + "t", "file": soup(rnd, 10) + "f"}
                              for i in range(3)] + [{"title": soup(rnd, 6) + "n"}, {"id": "a1", "title": soup(rnd, 6) + "d"},
                                                    {"id": "h1", "title": soup(rnd, 6) + "s"}]}
@@ -765,7 +769,7 @@ def expected_entries(source: str, **settings: Any) -> list[str]:
                                               e.condition_label))).split()) for e in tree.contents]
 
 
-LONG = ("---\nlegaldown: '0.2'\ntitle: Long\nattachments:\n  - id: one\n    title: First\n  - id: two\n    title: Second\n"
+LONG = ("---\nlegaldown: '0.3'\ntitle: Long\nattachments:\n  - id: one\n    title: First\n  - id: two\n    title: Second\n"
         "  - id: three\n    title: Third\n---\n\n" + "".join(f"# Heading {n}\n\nParagraph {n} " + "word " * 100 + "\n\n"
                                                            for n in range(6)) + "See {{attach: two}}.\n")
 
@@ -803,7 +807,7 @@ def test_the_contents_lists_exactly_the_html_entries(shown: dict[str, Exported])
                                                                              "contents.depth": 3})
     assert toc_lines(shown["depth1"]) == expected_entries(FRONT, overrides={"contents.enabled": True,
                                                                              "contents.depth": 1})
-    # An alternative that shares a number (§15.8) shows the first one's number in the contents too, so every entry of
+    # An alternative that shares a number (§T8) shows the first one's number in the contents too, so every entry of
     # the template, the alternatives' included, is the HTML's.
     template = (DOCUMENTS / "template.lgd").read_text(encoding="utf-8")
     settings = {"style": "continental", "overrides": {"contents.enabled": True, "contents.depth": 3}}
@@ -920,7 +924,7 @@ def test_a_heading_inserted_in_the_editor_is_listed_once_the_contents_is_updated
 #: SHA-256 of the document part and the styles part of :data:`FRONT` with a contents (uncompressed: the ZIP's bytes
 #: depend on the zlib). When the matter changes on purpose, run this test, review the change, and replace the digests.
 MATTER_GOLDEN = {
-    "word/document.xml": "dac48f9d1d1c88451b3ade7c67029e1a3c4d7250d8659c6288fc01480086af53",
+    "word/document.xml": "5ae6d1c77cfa188d4f96357bc6ed041944e8cb0706207c1e85515326536db85e",
     "word/styles.xml": "8362e5df0e7349fa90a17dbe4eb2a579e8400e76673e0a5d7291564f0e700957",
 }
 

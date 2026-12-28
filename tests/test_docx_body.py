@@ -88,11 +88,10 @@ def section(title: str, *blocks: Block, unit: str | None = None, level: int = 1,
 
 def unit(unit_id: str, kind: str = "paragraph", *, num_id: int | None = None, ilvl: int | None = None,
          explicit: bool = False, ind: tuple[int, int] | None = None, alt: AltNumber | None = None,
-         bookmarks: tuple[str, ...] = (), toc: str | None = None, collapsed: bool = False,
-         literal_refs: tuple[str, ...] = ()) -> UnitPlan:
+         bookmarks: tuple[str, ...] = (), toc: str | None = None, collapsed: bool = False) -> UnitPlan:
     return UnitPlan(unit=unit_id, kind=kind, num_id=num_id, ilvl=ilvl, explicit=explicit, ind=ind, alt=alt,  # type: ignore[arg-type]
                     label="", word_ref="", count=None, cause=(), bookmarks=bookmarks, toc_bookmark=toc,
-                    collapsed=collapsed, literal_refs=literal_refs)
+                    collapsed=collapsed)
 
 
 def level(ilvl: int, fmt: str = "decimal", text: str | None = None, **fields: Any) -> LevelDef:
@@ -360,17 +359,12 @@ def test_a_collapsed_bookmark_is_a_point_at_the_start_of_the_paragraph_and_the_t
     assert flow(heading) == "<ld_h></ld_h><_Toc1>Heading</_Toc1>"
 
 
-def test_a_cross_reference_in_a_title_that_the_plan_makes_literal_is_its_text_and_elsewhere_a_field() -> None:
-    reference = CrossRef("See B", "t", "s2")
-    other = CrossRef("C", "t", "s3")
-    document = tree(sections=[Section(1, (Text("A "), reference, Text(" and "), other), "", "", (), unit="s1"),
-                              section("B", unit="s2"), section("C", unit="s3")])
-    refs = {"s2": (field("b", "B", number=False),), "s3": (field("c", "C"),)}
+def test_a_cross_reference_is_a_field_where_the_plan_has_one_for_its_target_and_its_text_elsewhere() -> None:
+    document = tree(para(CrossRef("See B", "t", "s2"), " and ", CrossRef("C", "t", "s3")), sections=[
+        section("B", unit="s2"), section("C", unit="s3")])
     units_ = (unit("s2", "section", bookmarks=("b",)), unit("s3", "section", bookmarks=("c",)))
-    literal = plan(unit("s1", "section", bookmarks=("a",), literal_refs=("s2",)), *units_, refs=refs)
-    assert flow(body(document, literal)[0]) == "<a>A See B and {REF c \\n \\h|C}</a>"
-    fields = plan(unit("s1", "section", bookmarks=("a",)), *units_, refs=refs)
-    assert flow(body(document, fields)[0]) == "<a>A {REF b \\h|B} and {REF c \\n \\h|C}</a>"
+    the_plan = plan(*units_, refs={"s3": (field("c", "C"),)})
+    assert flow(body(document, the_plan)[0]) == "See B and {REF c \\n \\h|C}"
 
 
 def test_bookmark_ids_are_unique_and_pair_each_start_with_its_end() -> None:
@@ -616,16 +610,16 @@ def test_a_link_with_no_text_shows_its_address_and_emphasis_inside_it_keeps_the_
     assert flow(paragraph) == "(link rId5: mailto:a@example.com@Hyperlink) (link rId6: em@Hyperlink+i)"
 
 
-def test_an_internal_link_to_an_anchor_of_the_document_is_a_hyperlink_to_its_bookmark() -> None:
-    document = tree(para(Link("#clause", (Text("here"),)), " ", Link("#missing", (Text("there"),))),
-                    bullets(item("x", unit="u1")))
+def test_a_link_to_an_anchor_of_the_document_is_its_text() -> None:
+    """A link leads to a web, mail or telephone address (§8.7); inside the document there are ``{{ref:}}``."""
+    document = tree(para(Link("#clause", (Text("here"),))), bullets(item("x", unit="u1")))
     first, _ = body(document, plan(unit("u1", bookmarks=("ld_clause",)), anchors={"clause": "ld_clause"}))
-    assert flow(first) == "(link ld_clause: here@Hyperlink) there"
+    assert flow(first) == "here"
 
 
-def test_an_image_is_its_alt_text() -> None:
+def test_an_image_is_its_alt_text_or_a_marker_where_it_has_none() -> None:
     (paragraph,) = body(tree(para("a", Image("x.png", (Text("a chart"),)), Image("y.png", ()))), plan())
-    assert flow(paragraph) == "aa chart"
+    assert flow(paragraph) == "aa chart[NOT PROCESSED: image y.png]@FailureMarker"
 
 
 def test_text_with_tabs_and_line_breaks_becomes_tab_and_break_elements() -> None:
@@ -661,6 +655,19 @@ def test_a_list_in_a_quote_adds_the_quotes_indent_to_its_own_and_its_continuatio
     assert (pstyle(more), numbering(more), indent(more)) == ("Quote", None, {"left": 567 + 567})
     assert indent(a2) == {"left": 567 + 227, "hanging": 567} and indent(more2) == {"left": 567 + 227}
     assert pstyle(a2) == pstyle(more2) == "DraftingNote"
+
+
+def test_a_list_in_a_quote_in_an_item_stands_inside_the_quote() -> None:
+    """A list of a quote is indented on its own (§8.4), so the text of the item around the quote counts too."""
+    quoted = Quote((para("lead"), bullets(item("a", unit="u2"))))
+    document = tree(bullets(item("x", quoted, unit="u1")))
+    levels = [level(0, left=567, hanging=567)]
+    x, lead, a = body(document, plan(unit("u1", "item", num_id=1, ilvl=0, explicit=True),
+                                     unit("u2", "item", num_id=2, ilvl=0, explicit=True),
+                                     abstracts=[abstract(0, levels=levels), abstract(1, levels=levels)],
+                                     nums=[Num(1, 0), Num(2, 1)]))
+    assert indent(x) is None and indent(lead) == {"left": 567 + 567}
+    assert (pstyle(a), indent(a)) == ("Quote", {"left": 3 * 567, "hanging": 567})
 
 
 def test_a_quote_inside_a_note_carries_both_indents() -> None:
@@ -797,10 +804,11 @@ def test_a_field_may_not_name_what_is_not_a_bookmark() -> None:
 
 def test_every_hyperlink_has_content_and_a_link_that_is_not_made_still_shows_what_html_shows() -> None:
     nothing = Link("https://e.com/", (Image("p.png", ()),))
-    document = tree(para(Link("docs/a.pdf", ()), " ", Link("#nope", ()), " ", nothing, " ",
+    document = tree(para(Link("docs/a.pdf", (Text("file"),)), " ", nothing, " ", Link("https://e.com/", ()), " ",
                          Link("javascript:x", (Text("bad"),)), Link("javascript:x", ())))
     (paragraph,) = body(document, plan())
-    assert flow(paragraph) == "docs/a.pdf #nope (link rId5: https://e.com/@Hyperlink) bad"
+    assert flow(paragraph) == ("file (link rId5: [NOT PROCESSED: image p.png]@FailureMarker) "
+                               "(link rId5: https://e.com/@Hyperlink) bad")
     assert all(len(link) for link in paragraph.iter(f"{W}hyperlink"))
 
 
@@ -963,7 +971,7 @@ def test_hostile_text_in_every_inline_and_block_is_dropped_by_the_sanitiser_and_
 # -- Validity ---------------------------------------------------------------------------------------------------
 
 SOURCE = """---
-legaldown: '0.2'
+legaldown: '0.3'
 title: Body
 ---
 
