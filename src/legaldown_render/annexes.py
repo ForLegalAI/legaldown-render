@@ -13,14 +13,16 @@ from __future__ import annotations
 
 import posixpath
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import yaml
 from legaldown import Diagnostic, Document, LoadFile, PlacedMarker, ValidationResult, parse, validate
 from legaldown.files import loader_identity
 from legaldown.grammar import is_legaldown
+from legaldown.syntax import scan
 
-from .build import normalize_source
+from .build import normalize_source, placed_markers
 from .diagnostics import key_line
 from .urls import file_reference_problem, printable
 
@@ -142,6 +144,9 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
     unread: dict[int, str] = {}
     diagnostics: list[Diagnostic] = []
     repeated = [d for d in result.diagnostics if d.rule == "fragment-repeated"]
+    declared = Counter((key_line(document, "attachments", index, "file"), attachment.file)
+                       for index, attachment in enumerate(document.metadata.attachments))
+    included = {reader.identify(path) or path for path in _included(document)}
     used: set[str] = set()
     for index, attachment in enumerate(document.metadata.attachments):
         if not is_legaldown(attachment.file):
@@ -150,7 +155,9 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
         line = key_line(document, "attachments", index, "file")
         text = reader(path)
         identity = reader.identify(path) or path
-        again = identity in used or any(d.line == line and f"'{attachment.file}'" in d.message for d in repeated)
+        # (A finding names the line and the file, so of two attachments on one line it may mean the second.)
+        reported = any(d.line == line and f"'{attachment.file}'" in d.message for d in repeated)
+        again = identity in used or reported and (identity in included or declared[line, attachment.file] == 1)
         used.add(identity)
         if text is None or again:
             unread[index] = attachment.file
@@ -166,6 +173,15 @@ def read_annexes(document: Document, result: ValidationResult, reader: AnnexRead
     return Annexes(drawn, unread, diagnostics)
 
 
+def _included(document: Document) -> Iterator[str]:
+    """The paths that the ``{{include:}}`` directives of *document* name, as a reader is asked for them."""
+    for blocks in (document.preamble, *(section.blocks for section in document.sections)):
+        for block in blocks:
+            if block.kind == "paragraph" and "{{include:" in block.text:
+                yield from (annex_path(directive.positional) for directive in scan(block.text).directives
+                            if directive.name == "include" and directive.positional)
+
+
 def _markers(annex: Document, text: str, document: Document, template: bool) -> tuple[PlacedMarker, ...]:
     """The markers that apply in the body of *annex*, whose text is *text*. A condition applies where it names a question,
     which *document* declares (§T3): in a *template* the file is read under its questions."""
@@ -177,4 +193,4 @@ def _markers(annex: Document, text: str, document: Document, template: bool) -> 
         # (Not where the file has a frontmatter of its own, an Error: its body would be another one.)
         if asked.preamble == annex.preamble and asked.sections == annex.sections:
             file = asked
-    return tuple(validate(file, fragment=True, fragment_kind="attachment", template=template).index.placed_markers)
+    return placed_markers(file, validate(file, fragment=True, fragment_kind="attachment", template=template), anchors=True)

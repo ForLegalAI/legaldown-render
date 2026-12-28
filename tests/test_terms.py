@@ -5,6 +5,8 @@ the cap on the length of a term text. How much work nested terms may cost is in
 test_terms_budget.py."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import FRONT, html, text
 
@@ -225,3 +227,13 @@ def test_a_term_of_an_amended_document_that_cannot_be_looked_up() -> None:
         result = render(f"---\ntitle: T\namends:\n  title: O\n{file}---\n\n# A\n\n{{{{term: b, label=B}}}} {{{{term: b}}}}\n",
                         format="text")
         assert "B [UNDEFINED: b]" in result.output
+
+
+def test_a_definition_in_a_drafting_note_declares_nothing() -> None:
+    """The note is removed with it (§T6), so a term that only it defines is the Error the validator reports."""
+    note = '> [!DRAFTING]\n> "Dn" {{def: dn}}\n'
+    result = render(f"---\ntitle: T\n---\n\n# A\n\n{{{{term: dn}}}}\n\n{note}", format="text")
+    assert "[UNDEFINED: dn]" in result.output
+    page = render(f"---\ntitle: T\n---\n\n# A\n\n{note}\n{{{{term: dn}}}} and \"Real\" {{{{def: dn}}}}\n").output
+    assert page.count('id="def:dn"') == 1 and '">Dn</dfn>' in page
+    assert re.search(r'<dfn[^>]* id="def:dn"[^>]*>Real</dfn>', page) and re.search(r'<a [^>]*href="#def:dn">Real</a>', page)

@@ -828,3 +828,32 @@ def test_a_file_that_is_attached_and_included_leaves_the_numbers_of_the_body() -
     result = render(source, format="text", resolve={"x.lgd": "## S {#s}\n\na\n\n## S5 {#s5}\n\nb\n"}.get)
     assert [(s.label, s.identifier) for s in result.tree.sections] == [("1.", "one"), ("2.", "two"), ("3.", "three")]
     assert "2 3 [NOT PROCESSED: ref s] X" in result.output
+
+
+@pytest.mark.parametrize("include", ["", "{{include: x.lgd}}\n\n"])
+def test_a_file_that_two_attachments_of_one_line_name_is_the_first_ones(include: str) -> None:
+    source = ("---\ntitle: T\nattachments: [{id: a, title: AA, file: x.lgd}, {id: b, title: BB, file: x.lgd}]\n---\n\n# One\n\n"
+              + include + "{{attach: a}} {{attach: b}} {{ref: h}}\n")
+    output = render(source, format="text", resolve={"x.lgd": "## H {#h}\n\nheld\n"}.get).output
+    assert output.count("held") == (0 if include else 1)
+    assert output.count("[NOT PROCESSED: attachment x.lgd]") == (2 if include else 1)
+    assert ("1 (AA)" in output) is not bool(include)
+
+
+@pytest.mark.parametrize("title", ["", ", title: '  '"])
+def test_a_reference_into_an_attachment_without_a_title_shows_its_id(title: str) -> None:
+    source = f"---\ntitle: T\nattachments: [{{id: annex-a, file: x.lgd{title}}}]\n---\n\n# One\n\n{{{{ref: h}}}}\n"
+    assert "1 (annex-a)" in render(source, format="text", resolve={"x.lgd": "## H {#h}\n\nheld\n"}.get).output
+
+
+def test_an_identifier_that_the_validator_only_suggests_is_not_reported() -> None:
+    source = ("---\ntitle: T\nattachments: [{id: x, title: X, file: x.lgd}]\n---\n\n# One\n\n{{include: x.lgd}}\n\n"
+              "{{ref: heading-abc}} {{ref: hedding-abc}} {{attach: x}}\n")
+    result = render(source, format="text", resolve={"x.lgd": "## H {#heading-abc}\n\na\n"}.get)
+    assert "[NOT PROCESSED: ref heading-abc] [BROKEN REF: hedding-abc]" in result.output
+
+
+def test_a_marker_directly_after_a_definition_before_the_first_heading_of_an_attachment() -> None:
+    source = "---\ntitle: T\nattachments: [{id: x, title: X, file: x.lgd}]\n---\n\n# One\n\n{{ref: fx}} {{attach: x}} {{term: fee}}\n"
+    result = render(source, format="text", resolve={"x.lgd": '"Fee" {{def: fee}} {#fx}\n'}.get, overrides={"paragraphs.numbered": True})
+    assert "1 (X)" in result.output and "{#fx}" not in result.output and result.ok

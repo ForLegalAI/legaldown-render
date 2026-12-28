@@ -212,7 +212,9 @@ def render(source: str, options: RenderOptions | None = None, /, **settings: Any
     reader = AnnexReader(resolve, document)
     result = validate(document, final=options.final, resolve=reader)
     annexes = read_annexes(document, result, reader)
-    diagnostics = assembled + list(result.diagnostics) + annexes.diagnostics
+    # The assembler gives the findings of the document it made too, which has just been validated.
+    known = {_place(d) for d in result.diagnostics}
+    diagnostics = [d for d in assembled if _place(d) not in known] + list(result.diagnostics) + annexes.diagnostics
     _refuse(diagnostics, options)
 
     tree, extra = _resolve(document, result, style, base, options.untrusted, annexes)
@@ -353,6 +355,11 @@ def _named(diagnostics: Iterable[Diagnostic], filename: str) -> list[Diagnostic]
     file (§16.9): the assembly's findings are the document's, and the
     assembler does not know the file it was given."""
     return [replace(d, file=filename) if not d.file else d for d in diagnostics]
+
+
+def _place(d: Diagnostic) -> tuple[str, str, str, int | None]:
+    """What makes two of the validator's findings the same one: ``final`` changes the level."""
+    return d.rule, d.message, d.file, d.line
 
 
 def _parse(source: str, filename: str = "") -> Document:

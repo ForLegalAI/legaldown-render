@@ -9,6 +9,7 @@ from conftest import DOCUMENTS
 
 from legaldown_render import DocumentError, RenderOptions, RenderRefused, render
 from legaldown_render.style import StyleError
+from legaldown_render.tree import Paragraph
 
 FRONT = """---
 title: T
@@ -1185,3 +1186,29 @@ def test_a_party_without_a_name_is_shown_by_its_id_everywhere(name: str) -> None
     result = render(source, format="text")
     assert "x buyer y" in result.output and not result.ok
     assert result.output.count("buyer") == 3  # the parties block, the text, and the signature block
+
+
+@pytest.mark.parametrize("between", [" ", "", " <!-- c --> "])
+def test_a_marker_directly_after_a_definition(between: str) -> None:
+    """The validator places none there, though it applies (build.placed_markers)."""
+    head = "---\ntitle: T\nquestions:\n  q:\n    type: boolean\n---\n\n"
+    term = '"Foo" {{def: foo}}' + between
+    numbered = {"paragraphs.numbered": True}
+    result = render(f"{head}# A\n\n{term}{{#fx when=q}}\n\n{{{{ref: fx}}}}\n", format="text", overrides=numbered)
+    paragraph = result.tree.sections[0].blocks[0]
+    assert isinstance(paragraph, Paragraph) and paragraph.condition == "q"
+    assert "{#fx" not in result.output and "BROKEN" not in result.output
+    assert "{when" not in render(f"{head}{term}{{when=q}}\n\n# A\n", format="text").output
+    # What the validator refuses there is shown as elsewhere.
+    for marker in ("{when=zz}", "{#A_b}"):
+        assert marker in render(f"{head}# A\n\n{term}{marker}\n", format="text").output
+    assert "{#fx}" in render(f"{head}{term}{{#fx}}\n\n# A\n", format="text").output
+
+
+def test_a_finding_of_an_assembled_document_is_given_once() -> None:
+    source = ("---\ntitle: T\nquestions:\n  q:\n    type: boolean\nattachments:\n  - id: b\n    title: B\n    file: b.pdf\n---\n\n"
+              "# A\n\nx\n\ny {when=q}\n")
+    for final in (False, True):
+        result = render(source, format="text", answers={"q": False}, final=final, filename="t.lgd")
+        rules = [d.rule for d in result.diagnostics]
+        assert rules.count("attachment-unreferenced") == 1 and rules.count("check-not-performed") == 1

@@ -549,6 +549,8 @@ class Resolver:
 
     def _survey_block(self, block: Block, line: int | None, scope: int, presence: Presence) -> None:
         for inline, at, when in self._written(block, line, presence):
+            if isinstance(block, DraftingNote) and isinstance(inline, DefinitionSource):
+                continue  # an Error that declares nothing: assembly removes it with the note (§T6)
             self._survey_inline(inline, at, scope, when)
 
     def _survey_inline(self, inline: Inline, line: int | None, scope: int, presence: Presence) -> None:
@@ -1002,7 +1004,7 @@ class Resolver:
         anchor = None
         if not self._terms_open:  # a definition inside a term keeps its place in document order
             known = self.definitions.get(self._definition_id(source), ())
-            mine = next((definition for definition in known if definition.scope == self._scope), None)
+            mine = next((definition for definition in known if definition.source is source), None)
             anchor = self._anchor(mine.anchor, generated=True) if mine is not None else None
         term = DefinedTerm(self._resolve_inlines(source.children), anchor, self.style.definitions.style)
         if not self.style.definitions.quotation_marks:
@@ -1022,11 +1024,13 @@ class Resolver:
         return _HANDLERS[name](self, directive, value or "")
 
     def _reported(self, rule: str) -> frozenset[str]:
-        """What the validator quotes in its findings of *rule*: the identifiers they are about."""
+        """The identifiers that the validator's findings of *rule* are about: the first that each quotes (a later one is
+        what it suggests in its place)."""
         known = self._reports.get(rule)
         if known is None:
             known = self._reports[rule] = frozenset(
-                quoted for d in self.result.diagnostics if d.rule == rule for quoted in _QUOTED_RE.findall(d.message))
+                quoted.group(1) for d in self.result.diagnostics
+                if d.rule == rule and (quoted := _QUOTED_RE.search(d.message)) is not None)
         return known
 
     def _missing(self, name: str, identifier: str, rule: str, marker: str) -> Inline:
@@ -1091,7 +1095,11 @@ class Resolver:
     def _shown_title(self, attachment: int | None) -> str:
         """The title of a part of the document as a reference into it shows it, on one line."""
         key: tuple[Any, ...] = ("title",) if attachment is None else ("attachments", attachment, "title")
-        source = self.tree.title if attachment is None else plain_inlines(self.metadata.attachments[attachment].title)
+        if attachment is None:
+            source = self.tree.title
+        else:
+            declared = self.metadata.attachments[attachment]
+            source = plain_inlines(declared.title if declared.title.strip() else declared.id)
         with self._at(self.key_line(*key)):
             title = " ".join(plain_text(self._frontmatter_inlines(source)).split())
             if len(title) > _MAX_SHOWN_TEXT and len(self.scopes) > 1:
