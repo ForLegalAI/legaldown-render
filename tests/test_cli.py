@@ -117,3 +117,16 @@ def test_set_style_error_is_shown_by_argparse(monkeypatch: pytest.MonkeyPatch,
     err = capsys.readouterr().err
     assert "numbering.scheme: the value is no good" in err
     assert "--set" in err
+
+
+def test_a_finding_about_an_answer_names_the_answers_file_as_given(
+        capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, content in (("docs/t.lgd", "---\ntitle: T\nquestions:\n  q:\n    type: boolean\n---\n\n# A\n\nx {when=q}\n"),
+                          ("ans/wrong.yaml", "q: maybe\n"), ("ans/none.yaml", "")):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["docs/t.lgd", "--answers", "ans/wrong.yaml"]) == 1
+    assert capsys.readouterr().err.startswith(f"{Path('ans/wrong.yaml')}:1: error: [answer-invalid]")
+    assert main(["docs/t.lgd", "--answers", "ans/none.yaml"]) == 1
+    assert "docs" in capsys.readouterr().err.split("[answer-missing]")[0]

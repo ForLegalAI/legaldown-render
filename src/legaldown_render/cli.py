@@ -295,8 +295,10 @@ def _report(name: str, diagnostics: list, *, quiet: bool) -> None:
         # obeys the control characters in it, so both parts are made printable.
         file = name
         if diagnostic.file and diagnostic.file != ("" if name == "<stdin>" else Path(name).name):
-            # A finding in an attachment file, which is named from the document's directory (§16.9).
-            file = diagnostic.file if name == "<stdin>" else str(Path(name).parent / diagnostic.file)
+            # One in an attachment file, which is named from the document's directory (§16.9), or about an answer, which
+            # names the answers file as it was given.
+            given = name == "<stdin>" or diagnostic.rule.startswith("answer-")
+            file = diagnostic.file if given else str(Path(name).parent / diagnostic.file)
         where = f"{printable(file)}:{diagnostic.line}" if diagnostic.line else printable(file)
         print(f"{where}: {diagnostic.level}: [{diagnostic.rule}] {printable(diagnostic.message)}", file=sys.stderr)
 

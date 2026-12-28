@@ -1071,7 +1071,8 @@ class Resolver:
 
     def _check_ambiguous(self, target_id: str, target: _Target) -> None:
         """Report a reference that reads as one to another section, numbered paragraph or list item would
-        (``ref-ambiguous``, §13.3). One into another part of the document reads its title too, which several may have."""
+        (``ref-ambiguous``, §13.3). One into another part of the document reads its title too, which several may have;
+        "without a title, only places in the same scope are compared" (§13.3), so not those in the reader's own part."""
         if self._is_unsettled(target.scope, target.section_index):
             return
         scopes = [target.scope] if target.scope == self._reader else [
