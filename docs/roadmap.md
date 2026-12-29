@@ -238,6 +238,10 @@ Built on `legaldown-validator` 0.7.0 (`>=0.7.0,<0.8`), which implements LegalDow
   validator
 - **Final check.** `final=True` refuses a document with any Error, as `strict` does (§16.12)
 
+**0.11.1** needs `legaldown-validator` 0.7.1 (`>=0.7.1,<0.8`), whose fixes take the place of three workarounds here. A template with
+a path such as `./plan:v2.png` can be rendered with answers, and a LegalDown attachment with such a path (`./a:b.lgd`) is read:
+the reader is asked for it with its `./`.
+
 ### v0.12 — PDF
 
 - Choose the engine ([ADR 0004](decisions/0004-html-first.md)). The leading option is WeasyPrint

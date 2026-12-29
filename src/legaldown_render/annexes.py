@@ -11,11 +11,9 @@ file alone, with the questions of the document (:func:`_markers`).
 """
 from __future__ import annotations
 
-import posixpath
-import re
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import yaml
 from legaldown import Diagnostic, Document, LoadFile, PlacedMarker, ValidationResult, parse, validate
@@ -23,9 +21,9 @@ from legaldown.files import loader_identity
 from legaldown.grammar import is_legaldown
 from legaldown.syntax import scan
 
-from .build import normalize_source, placed_markers
+from .build import normalize_source
 from .diagnostics import key_line
-from .urls import file_reference_problem, printable
+from .urls import file_reference_problem, normalized_path, printable
 
 #: The most annex text read in one render, in characters: a short document can name long files. Far beyond any real
 #: contract.
@@ -33,13 +31,6 @@ MAX_ANNEX_TEXT = 5_000_000
 
 #: The same in lines.
 MAX_ANNEX_LINES = 50_000
-
-
-#: A LegalDown document of which a file is not read (see ``AnnexReader.amended``).
-_UNREAD = "---\ntitle: T\n---\n\n{{include: unread}}\n"
-
-_FILE_RULES = frozenset({"amends-file-missing", "attachment-file-missing", "image-file-missing"})
-_MISSING_RE = re.compile(r"'(.*)' does not exist\Z", re.DOTALL)
 
 
 class AnnexReader:
@@ -55,7 +46,7 @@ class AnnexReader:
     without asking for it, a path that leaves the document's directory or is not relative as the renderer reads paths,
     which is more strictly than the validator does: ``.. `` is ``..`` on Windows."""
 
-    def __init__(self, resolve: LoadFile | None, document: Document, *, assembling: bool = False) -> None:
+    def __init__(self, resolve: LoadFile | None, document: Document) -> None:
         self._resolve = resolve
         self.document = document
         self._declared = Counter(annex_path(a.file) for a in document.metadata.attachments if is_legaldown(a.file))
@@ -64,21 +55,8 @@ class AnnexReader:
         self.excess: set[str] = set()
         #: The text of each file that was asked for, None for one that is not there.
         self.texts: dict[str, str | None] = {}
-        #: The files of which the validator was told that they are not there.
-        self.missing: set[str] = set()
-        #: Where *assembling*, the LegalDown document that *document* amends, "" for none. The check of the assembled document
-        #: in legaldown 0.7.0 takes one that is not looked for to be missing, an Error. So the assembler is given one that
-        #: declares nothing and itself has a file that is not read, for which the terms stay unchecked just the same.
-        self.amended = ""
-        amends = document.metadata.amends
-        if assembling and amends is not None and is_legaldown(amends.file):
-            path = annex_path(amends.file)
-            if path not in {*self._declared, *_included(document), *map(annex_path, document.metadata.translations.values())}:
-                self.amended = path
 
     def __call__(self, path: str) -> str | None:
-        if path and path == self.amended:
-            return _UNREAD
         if not self._may_ask(path):
             return None
         if path not in self.texts:
@@ -96,16 +74,11 @@ class AnnexReader:
     def find(self, path: str) -> str:
         """What the validator is told of the file at *path*: ``there``, ``missing``, or ``outside`` for one that is not
         looked for."""
-        if path and path == self.amended:
-            return "there"
         if not self._may_ask(path):
             return "outside"
         if self(path) is not None:
             return "there"
-        if path in self.excess:
-            return "outside"
-        self.missing.add(path)
-        return "missing"
+        return "outside" if path in self.excess else "missing"
 
     def identify(self, path: str) -> str | None:
         """Which file is read for *path*, when the caller's reader can say (``file_loader``'s can): the validator and the
@@ -131,35 +104,10 @@ class AnnexReader:
         return None
 
 
-def without_unasked(result: ValidationResult, reader: AnnexReader) -> ValidationResult:
-    """*result* without the Errors that a file does not exist which *reader* was not asked for: legaldown 0.7.0 takes
-    ``./plan:v2.png``, whose normalized form begins as a URI does, to be missing. The one finding that names the files not
-    looked for (``check-not-performed``, §17.2) names it instead."""
-    found: list[Diagnostic] = []
-    names: list[tuple[str, Diagnostic]] = []
-    for d in result.diagnostics:
-        quoted = _MISSING_RE.search(d.message) if d.rule in _FILE_RULES else None
-        if quoted is None or d.rule != "image-file-missing" and annex_path(quoted.group(1)) in reader.missing:
-            found.append(d)
-        elif not is_legaldown(quoted.group(1)):  # (such a file is named already, as one that is not read)
-            names.append((quoted.group(1), d))
-    if len(found) == len(result.diagnostics):
-        return result
-    if names:
-        listed = ", ".join(dict.fromkeys(name for name, _ in names))
-        at = next((i for i, d in enumerate(found) if d.rule == "check-not-performed"), None)
-        if at is None:
-            first = names[0][1]
-            found.insert(0, replace(first, rule="check-not-performed", level="info", message=f"not looked for: {listed}"))
-        else:
-            separator = ", " if "not looked for: " in found[at].message else "; not looked for: "
-            found[at] = replace(found[at], message=found[at].message + separator + listed)
-    return replace(result, diagnostics=found)
-
-
 def annex_path(file: str) -> str:
-    """*file*, as an attachment declares it, as a reader is asked for it: relative to the document, normalized."""
-    return posixpath.normpath(file) if file else ""
+    """*file*, as an attachment declares it, as a reader is asked for it: relative to the document, normalized. As the
+    validator has it, ``./a:b.lgd`` keeps its ``./``, without which it would begin as a URI does (§2.3)."""
+    return normalized_path(file) if file else ""
 
 
 def excess(attachment_id: str, path: str) -> str:
@@ -250,4 +198,5 @@ def _markers(annex: Document, text: str, document: Document, template: bool) -> 
         # (Not where the file has a frontmatter of its own, an Error: its body would be another one.)
         if asked.preamble == annex.preamble and asked.sections == annex.sections:
             file = asked
-    return placed_markers(file, validate(file, fragment=True, fragment_kind="attachment", template=template), anchors=True)
+    result = validate(file, fragment=True, fragment_kind="attachment", template=template)
+    return tuple(result.index.placed_markers)

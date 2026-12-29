@@ -1190,7 +1190,7 @@ def test_a_party_without_a_name_is_shown_by_its_id_everywhere(name: str) -> None
 
 @pytest.mark.parametrize("between", [" ", "", " <!-- c --> "])
 def test_a_marker_directly_after_a_definition(between: str) -> None:
-    """The validator places none there, though it applies (build.placed_markers)."""
+    """It applies there as after any other text."""
     head = "---\ntitle: T\nquestions:\n  q:\n    type: boolean\n---\n\n"
     term = '"Foo" {{def: foo}}' + between
     numbered = {"paragraphs.numbered": True}

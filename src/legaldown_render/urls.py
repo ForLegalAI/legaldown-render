@@ -8,6 +8,7 @@ what a link is, so that the outputs agree.
 """
 from __future__ import annotations
 
+import posixpath
 import re
 import unicodedata
 from urllib.parse import quote, unquote
@@ -121,10 +122,17 @@ def file_reference_problem(path: str, *, base: str | None = None, url: bool = Fa
     return None
 
 
+def normalized_path(path: str) -> str:
+    """*path*, a file reference that is not empty, normalized. A relative one stays relative: ``./a:b.lgd`` and
+    ``x/../a:b.lgd`` are ``./a:b.lgd``, since ``a:b.lgd`` begins with a URI scheme (§2.3)."""
+    normalized = posixpath.normpath(path)
+    return f"./{normalized}" if _SCHEME_RE.match(normalized) and not _SCHEME_RE.match(path) else normalized
+
+
 def rebased(path: str, directory: str) -> str:
-    """*path*, an image's in a file of *directory* (relative to the document's; "" for the document's own), as the
+    """*path*, an image's in a file of *directory* (relative to the document's; "" or "." for the document's own), as the
     document it is shown in must write it. One that is empty or not relative stays as it is."""
-    if not directory or is_empty_path(path) or not is_relative_path(path):
+    if directory in ("", ".") or is_empty_path(path) or not is_relative_path(path):
         return path
     return f"{directory}/{path}"
 

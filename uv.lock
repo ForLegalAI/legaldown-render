@@ -75,7 +75,7 @@ dev = [
 requires-dist = [
     { name = "babel", specifier = ">=2.18,<3" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.6" },
-    { name = "legaldown-validator", specifier = ">=0.7.0,<0.8" },
+    { name = "legaldown-validator", specifier = ">=0.7.1,<0.8" },
     { name = "lxml", marker = "extra == 'dev'", specifier = ">=6.1" },
     { name = "markdown-it-py", specifier = ">=4.2,<5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2" },
@@ -87,14 +87,14 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "legaldown-validator"
-version = "0.7.0"
+version = "0.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/42/fb/8ca5931fc09f32cfbf130c22fc2677f9cd12dfe63f1bea34b62fc586367c/legaldown_validator-0.7.0.tar.gz", hash = "sha256:391631766742ba7beb41d3bed530794e9e32a8bdff2cc048401dd058f33328d0", size = 308332, upload-time = "2026-12-28T05:24:04.631Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/35/5d6fce0d3cf21e5e42173deca080727b87ca8c18cf788a6f4d6177934387/legaldown_validator-0.7.1.tar.gz", hash = "sha256:1a20c08a45b97a6bbf81fbefc731458ee61054babaabc220f1f225f53e1cd124", size = 312053, upload-time = "2026-12-28T20:44:49.561Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/cf/7e4e49e11f5bf901e4b859408b6cd59d69f4a424802599b127bb05458847/legaldown_validator-0.7.0-py3-none-any.whl", hash = "sha256:74fad25199ddbfaa40b3830e1bc835c4bcb114ae0af6e15a80016ed3a69f8341", size = 205146, upload-time = "2026-12-28T05:24:03.243Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/a1/9c68362339818a4f93b992f5e01dfe8ece721a57ffde6aa9682e62ca4629/legaldown_validator-0.7.1-py3-none-any.whl", hash = "sha256:82d1b30a14af24e06632cc95a37b7e3698ae90a3525748e303427466d2ea9a9c", size = 205703, upload-time = "2026-12-28T20:44:48.118Z" },
 ]
 
 [[package]]
