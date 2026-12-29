@@ -1,6 +1,6 @@
 # Conformance
 
-`legaldown-render` 0.11.0 claims **Render, one file** of the LegalDown specification **0.3** (§17.1). Rendering includes
+`legaldown-render` 0.11.1 claims **Render, one file** of the LegalDown specification **0.3** (§17.1). Rendering includes
 validation of the same file, which is that of `legaldown-validator` 0.7: its own
 [CONFORMANCE.md](https://github.com/ForLegalAI/legaldown-validator/blob/main/CONFORMANCE.md) lists the rules it covers.
 Beyond the claim, the renderer reads LegalDown attachments when it is given a reader (see "Attachments", below), and
@@ -148,8 +148,7 @@ other Word-only assumption of the plan) is a manual checklist before each releas
   directory with that name (but a reader is not asked for an attachment whose path leaves the directory once decoded). In
   HTML, an image's is percent-encoded, so that it still names the same file (§13.6): `a%20b#1.png` is `a%2520b%231.png`.
   A relative file name with a colon before any `/` reads as a URI scheme (§2.3), so it is
-  `path-not-relative`: write `./report:v2.png`. (A template with such a path cannot be rendered with `answers`:
-  legaldown 0.7.0 takes the file to be missing and refuses to assemble it.)
+  `path-not-relative`: write `./report:v2.png`. A reader is asked for such an attachment with its `./`.
 - **Documents from others (§2.3).** `RenderOptions.untrusted` / `--untrusted` is the switch for a
   service that renders what its users send: it requires a document root (`OptionsError`, exit 2,
   without one; §2.3 says such a renderer SHOULD set one) and loads the style untrusted

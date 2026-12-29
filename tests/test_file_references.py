@@ -546,7 +546,7 @@ def test_root_is_in_the_help() -> None:
 @pytest.mark.parametrize("resolve", [None, lambda path: None], ids=["no reader", "a reader"])
 @pytest.mark.parametrize("other", ["", " ![O](other.png)"])
 def test_a_file_that_nobody_looked_for_is_not_missing(resolve, other: str) -> None:
-    """legaldown 0.7.0 says that ``./plan:v2.png`` does not exist (annexes.without_unasked)."""
+    """Nor is ``./plan:v2.png``, which without its ``./`` would begin as a URI does (§2.3)."""
     source = ("---\ntitle: T\nattachments:\n  - id: s\n    title: S\n    file: ./a:b.pdf\n---\n\n# A\n\n{{attach: s}} ![P](./plan:v2.png)"
               + other + "\n")
     result = render(source, resolve=resolve, strict=True)

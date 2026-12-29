@@ -55,7 +55,6 @@ from legaldown.syntax import (
     iter_directives,
     list_items,
     quote_blocks,
-    read_markers,
     render_block,
     scan,
     strip_comments,
@@ -695,37 +694,6 @@ def _merge_text(inlines: list[Inline]) -> tuple[Inline, ...]:
     return tuple(merged)
 
 
-def placed_markers(document: Document, result: ValidationResult, *, anchors: bool = False) -> tuple[PlacedMarker, ...]:
-    """The markers of *document* that *result* places, and those it leaves out: legaldown 0.7.0 places none that directly
-    follows a definition which begins its paragraph (``"Fee" {{def: fee}} {#fee-rule}``), though it applies: what the model
-    holds apart of the paragraph's text is only the marker, and one with no text before it is literal. *anchors*: the text
-    before the first heading takes them, as that of an attachment does (§13.8)."""
-    placed = list(result.index.placed_markers)
-    known = {(marker.section, marker.block) for marker in placed}
-    parts = [(None, document.preamble), *((n, section.blocks) for n, section in enumerate(document.sections))]
-    # (One whose text holds a marker as the validator reads it was read, and does not apply.)
-    left = [(number, index, block.text) for number, blocks in parts for index, block in enumerate(blocks)
-            if block.kind == "definition" and "{" in block.text and (number, index) not in known
-            and read_markers(scan(block.text)).marker is None]
-    layout = document.layout() if left else None
-    if layout is None:
-        return tuple(placed)
-    refused = [d.line for d in result.diagnostics
-               if d.rule == "condition-invalid" and d.line is not None and d.file in ("", document.filename)]
-    for number, index, text in left:
-        found = read_markers(scan("x" + text))
-        marker, start, end = found.marker, found.span[0] - 1, found.span[1] - 1
-        if marker is None or (marker.identifier and number is None and not anchors):
-            continue
-        span = (layout.preamble if number is None else layout.sections[number].blocks)[index]
-        identifier = marker.identifier if marker.well_formed else ""
-        condition = "" if any(span.start <= line < span.end for line in refused) else marker.condition
-        if identifier or condition:
-            placed.append(PlacedMarker(section=number, block=index, fragment=0, offset=start, source=text[start:end],
-                                       identifier=identifier, condition=condition))
-    return tuple(placed)
-
-
 def body_sections(result: ValidationResult) -> list[SectionIndexEntry]:
     """The document's own sections in *result*, whose index holds those of the files it read too: of an attachment after
     them, and of one that is included as well among them."""
@@ -738,7 +706,7 @@ def build_tree(document: Document, result: ValidationResult, identifiers: Sequen
     metadata = document.metadata
     if identifiers is None:
         identifiers = [section.identifier for section in body_sections(result)]
-    builder = _Builder(document, placed_markers(document, result), identifiers, metadata.language)
+    builder = _Builder(document, result.index.placed_markers, identifiers, metadata.language)
     sections = builder.sections()
     return RenderTree(
         title=plain_inlines(metadata.title),

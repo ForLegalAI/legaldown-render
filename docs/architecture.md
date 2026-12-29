@@ -450,7 +450,7 @@ src/legaldown_render/
 
 | Dependency | Why |
 |---|---|
-| `legaldown-validator>=0.7.0,<0.8` | The only LegalDown parser, the validation, and the assembler |
+| `legaldown-validator>=0.7.1,<0.8` | The only LegalDown parser, the validation, and the assembler |
 | `markdown-it-py` | Inline Markdown inside one block's text (ADR 0007) |
 | `babel` | CLDR locale data (ADR 0005) |
 | `pyyaml` | Style templates |

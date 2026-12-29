@@ -2,6 +2,7 @@
 numbering and one namespace over several files, references across them, and the three writers."""
 from __future__ import annotations
 
+import os
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -413,11 +414,34 @@ def test_a_path_that_is_not_relative_is_an_error(path: str) -> None:
     assert "[NOT PROCESSED: attachment " in result.output and "1. P" not in result.output and not result.ok
 
 
-def test_a_valid_path_that_the_reader_is_not_asked_for_is_a_file_not_read() -> None:
-    """``./a:b.lgd`` is relative (§2.3); normalized, as a reader is asked, it begins as a URI does."""
-    result = render(front(("a", "A", "./a:b.lgd")) + "# One\n", format="text", resolve=lambda name: "## P\n")
-    assert "[NOT PROCESSED: attachment ./a:b.lgd]" in result.output and result.ok
-    assert [d.level for d in result.diagnostics if d.rule == "check-not-performed"] == ["warning"]
+@pytest.mark.parametrize("path", ["./a:b.lgd", "x/../a:b.lgd", "././a:b.lgd"])
+@pytest.mark.parametrize("answers", [None, {"opt": True, "who": "W"}])
+def test_a_path_that_would_begin_as_a_uri_keeps_its_dot(path: str, answers: dict[str, object] | None) -> None:
+    """``./a:b.lgd`` is relative, and ``a:b.lgd`` is not (§2.3)."""
+    source = front(("a", "A", path), extra=QUESTION) + "# One\n\n{{ref: p}} ![I](./plan:v2.png) {when=opt}\n"
+    texts = {"./a:b.lgd": "## P {#p}\n\n![J](j.png) {{text: ?who}}\n\nq {#x} y\n"}
+    result = made(source, texts, "html", answers=answers)
+    assert 'src="j.png"' in result.output and 'src="./plan:v2.png"' in result.output and "[BROKEN REF: p]" not in result.output
+    assert "NOT PROCESSED" not in result.output
+    assert {d.file for d in result.diagnostics if d.rule == "anchor-misplaced"} == {"./a:b.lgd"}
+    assert found(made(source, {}), "attachment-file-missing")
+
+
+def test_a_file_whose_name_begins_as_a_uri_is_read_from_disk(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("Windows has no colon in a file name")
+    (tmp_path / "a:b.lgd").write_text("## P\n\nheld\n", encoding="utf-8")
+    source = front(("a", "A", "./a:b.lgd")) + "# One\n"
+    assert "held" in render(source, format="text", resolve=file_loader(tmp_path)).output
+    assert found(render(front(("a", "A", "a:b.lgd")) + "# One\n", resolve=file_loader(tmp_path)), "path-not-relative")
+
+
+def test_a_template_whose_amended_document_is_not_read_is_assembled() -> None:
+    amends = "amends:\n  title: Old\n  date: 2020-01-01\n  file: ./old.lgd\n"
+    source = front(("a", "A", "a.lgd"), extra=amends + QUESTION) + "# One\n\nx {when=opt}\n\n{{term: gone, label=Gone}} {{text: ?who}}\n"
+    result = made(source, {"a.lgd": "## P\n"}, answers={"opt": True, "who": "W"})
+    assert result.ok and "[NOT PROCESSED: term gone]" in result.output and "1. P" in result.output
+    assert len(found(result, "check-not-performed")) == 1
 
 
 @pytest.mark.parametrize("path", ["X.LGD", "sub/x.legaldown"])
